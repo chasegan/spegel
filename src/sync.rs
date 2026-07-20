@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,9 @@ use jwalk::WalkDir;
 
 use crate::resolve;
 use crate::util::{human_bytes, mtime_secs, spinner};
+
+/// In-memory view of the destination: relative path -> (size, mtime seconds).
+type DestIndex = HashMap<String, (u64, i64)>;
 
 /// mtime comparison tolerance in seconds. exFAT (common on external drives)
 /// stores mtimes at 2-second resolution, so we don't treat a sub-2s difference
@@ -58,6 +62,20 @@ pub fn run(
         dest_abs.to_string_lossy(),
     );
 
+    // Build a one-pass, in-memory index of the destination instead of stat-ing
+    // it once per source file. This turns ~N random metadata lookups on the
+    // (slow, external) backup drive into a single directory-local walk. Entries
+    // are removed as they're matched, so whatever remains afterwards is the
+    // "exists only on the backup" set — which we keep and report.
+    let mut dest_index: DestIndex = if dest_abs.exists() {
+        let ipb = spinner("Indexing destination");
+        let idx = index_destination(&dest_abs);
+        ipb.finish_and_clear();
+        idx
+    } else {
+        DestIndex::new()
+    };
+
     // Don't back up spegel's own metadata dir.
     let walker = WalkDir::new(&source)
         .skip_hidden(false)
@@ -105,8 +123,21 @@ pub fn run(
         };
         let dst_path = dest_abs.join(rel);
         let size = md.len();
+        let src_mtime = mtime_secs(&md);
 
-        match classify(&dst_path, size, mtime_secs(&md)) {
+        // Look the file up in (and remove it from) the destination index; what's
+        // left in the index at the end is backup-only content we must preserve.
+        let action = match dest_index.remove(&rel.to_string_lossy().into_owned()) {
+            None => Action::New,
+            Some((dsize, dmtime)) => {
+                if dsize == size && (dmtime - src_mtime).abs() <= MTIME_TOL {
+                    Action::UpToDate
+                } else {
+                    Action::Changed
+                }
+            }
+        };
+        match action {
             Action::UpToDate => {
                 ok_n += 1;
                 continue;
@@ -144,10 +175,15 @@ pub fn run(
     }
     pb.finish_and_clear();
 
+    let backup_only = dest_index.len();
+
     if !apply {
         println!("  New:        {new_n} files, {}", human_bytes(new_b));
         println!("  Changed:    {chg_n} files, {}", human_bytes(chg_b));
         println!("  Up to date: {ok_n} files");
+        if backup_only > 0 && !interrupted {
+            println!("  Backup-only:{backup_only:>7} files (kept, never deleted)");
+        }
         println!("\nNothing on the destination is ever deleted.");
         if interrupted {
             println!("(source scan interrupted early — totals are partial)");
@@ -171,6 +207,9 @@ pub fn run(
         secs,
         mbps(copied_b, start),
     );
+    if backup_only > 0 {
+        println!("Kept {backup_only} files that exist only on the backup (never deleted).");
+    }
     if failed > 0 {
         println!("{failed} files failed to copy (see errors above).");
     }
@@ -180,21 +219,45 @@ pub fn run(
     Ok(())
 }
 
-/// Decide what to do with a source file relative to its destination.
-fn classify(dst: &Path, src_size: u64, src_mtime: i64) -> Action {
-    match fs::symlink_metadata(dst) {
-        Err(_) => Action::New,
-        Ok(m) if m.is_file() => {
-            if m.len() == src_size && (mtime_secs(&m) - src_mtime).abs() <= MTIME_TOL {
-                Action::UpToDate
-            } else {
-                Action::Changed
-            }
+/// Walk the destination once and record every file's relative path, size and
+/// mtime. A single directory-local (parallel) pass instead of one random stat
+/// per source file — much friendlier to a spinning external drive. Skips
+/// spegel's metadata dir and leftover `*.spegel-part` temp files.
+fn index_destination(dest: &Path) -> DestIndex {
+    let mut map = DestIndex::new();
+    let walker = WalkDir::new(dest)
+        .skip_hidden(false)
+        .process_read_dir(|_, _, _, children| {
+            children.retain(|res| {
+                res.as_ref()
+                    .map(|e| e.path().file_name().and_then(|n| n.to_str()) != Some(resolve::DIR))
+                    .unwrap_or(true)
+            });
+        });
+    for entry in walker {
+        if crate::signal::stopped() {
+            break;
         }
-        // Something non-file already occupies the path — treat as changed so the
-        // copy attempt surfaces a clear error rather than silently skipping.
-        Ok(_) => Action::Changed,
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let rel = match path.strip_prefix(dest) {
+            Ok(r) => r.to_string_lossy().into_owned(),
+            Err(_) => continue,
+        };
+        if rel.ends_with(".spegel-part") {
+            continue;
+        }
+        if let Ok(md) = entry.metadata() {
+            map.insert(rel, (md.len(), mtime_secs(&md)));
+        }
     }
+    map
 }
 
 /// Copy `src` to `dst` atomically: stream into a temp file, preserve mtime, then

@@ -57,6 +57,12 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       `.spegel/` dir, and refuses overlapping source/dest. Dry-run by default;
       `--apply` copies, `--verify` re-reads each copy and hash-checks it.
       Index-independent, so it never contends with a running scan/dupes.
+- [x] `sync` efficiency: builds a one-pass in-memory index of the destination
+      (relpath -> size/mtime) instead of one random stat per source file — a
+      single directory-local walk, much kinder to a spinning external drive.
+      Falls out for free: reports "backup-only" files that are kept, never
+      deleted. (No persistent DB needed; comparison is metadata-only, like
+      rsync's default — content is never hashed unless you pass --verify.)
 
 ### Next
 - [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore,
