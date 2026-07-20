@@ -1,0 +1,77 @@
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+/// spegel — find exact duplicate photos/videos and keep a safe backup mirror.
+#[derive(Parser)]
+#[command(name = "spegel", version, about, long_about = None)]
+pub struct Cli {
+    /// Path to the index database.
+    #[arg(long, global = true, default_value = "spegel.db")]
+    pub db: PathBuf,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Walk a directory and (incrementally) index file metadata.
+    Scan {
+        /// Root directory to index (e.g. D:\Photos).
+        root: PathBuf,
+        /// Parallel worker threads (0 = auto).
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+    },
+
+    /// Analyze the index and report exact-duplicate groups.
+    ///
+    /// Uses a size -> sample-hash -> full-hash funnel so most of the
+    /// library is never fully read.
+    Dupes {
+        /// Emit machine-readable JSON instead of a human report.
+        #[arg(long)]
+        json: bool,
+        /// Parallel worker threads for hashing (0 = auto).
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+    },
+
+    /// Move duplicates to a reversible quarantine (dry-run unless --apply).
+    ///
+    /// The best copy of each group is kept in place; the rest are moved,
+    /// never deleted. Every move is recorded so `restore` can undo it.
+    Quarantine {
+        /// Actually move files. Without this it is a dry run.
+        #[arg(long)]
+        apply: bool,
+        /// Quarantine destination folder. Put this on the SAME drive as your
+        /// photos (e.g. D:\spegel-quarantine) for instant moves.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Parallel worker threads for hashing (0 = auto).
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+    },
+
+    /// Restore quarantined files back to their original locations.
+    Restore {
+        /// Restore a specific batch id. Defaults to the most recent batch.
+        #[arg(long)]
+        batch: Option<String>,
+        /// Actually move files back. Without this it is a dry run.
+        #[arg(long)]
+        apply: bool,
+    },
+
+    /// (stub) Mirror files to a backup drive without deleting on destination.
+    Sync {
+        /// Source directory.
+        source: PathBuf,
+        /// Destination directory (external drive).
+        dest: PathBuf,
+        /// Actually copy files. Without this it is a dry run.
+        #[arg(long)]
+        apply: bool,
+    },
+}

@@ -1,0 +1,25 @@
+[package]
+name = "spegel"
+version = "0.1.0"
+edition = "2021"
+description = "Find exact-duplicate photos/videos in a huge library and keep a safe backup mirror"
+license = "MIT"
+
+[[bin]]
+name = "spegel"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+blake3 = "1"
+jwalk = "0.8"
+rayon = "1"
+indicatif = "0.17"
+serde_json = "1"
+dunce = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
