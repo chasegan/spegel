@@ -76,6 +76,10 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       is separator- and (on Windows) case-insensitive; `--add` canonicalises the
       path so forward slashes / trailing slashes / relative paths still match.
 - [x] `quarantine` skips protected files and reports how many were spared.
+- [x] `review --summary` (overview + concentration), `--name` (substring filter
+      to find curated folders among dumps), and `--csv` (timestamped
+      `.spegel/candidates-*.csv` with files_lost, leaf, folder, % duplicated,
+      reclaim, and kept_copies_in — for scanning in a spreadsheet).
 
 ### Next
 - [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore,

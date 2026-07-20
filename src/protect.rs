@@ -169,6 +169,7 @@ pub fn review(
     min: usize,
     summary: bool,
     name: Option<String>,
+    csv: bool,
 ) -> Result<()> {
     let db_path = resolve::discover(explicit_db)?;
     let mut conn = db::open(&db_path)?;
@@ -228,6 +229,15 @@ pub fn review(
     if all.is_empty() {
         let scope = if name.is_some() { " matching that name" } else { "" };
         println!("No folders would lose files{scope} (already protected, unique, or filtered out).");
+        return Ok(());
+    }
+
+    if csv {
+        let path = export_csv(&db_path, &conn, &all)?;
+        println!("Wrote {} candidate folders to:", commas(all.len()));
+        println!("  {}", path.display());
+        println!("Open it in Excel/Sheets, sort/scan the names, then protect keepers with");
+        println!("`spegel protect --add \"<folder>\"`.");
         return Ok(());
     }
 
@@ -370,6 +380,90 @@ fn finish(db_path: &Path, protected: &[String], newly: usize) -> Result<()> {
         println!("Run `spegel quarantine` to see the plan with these folders spared.");
     }
     Ok(())
+}
+
+/// Write every candidate folder to a timestamped CSV in `.spegel/` for scanning
+/// in a spreadsheet. UTF-8 with BOM + CRLF so Excel opens accented paths cleanly.
+fn export_csv(db_path: &Path, conn: &rusqlite::Connection, all: &[FolderLoss]) -> Result<PathBuf> {
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let path = dir.join(format!("candidates-{}.csv", utc_stamp(crate::util::now_secs())));
+
+    let mut out = String::from(
+        "files_lost,leaf_name,folder,files_in_folder,pct_duplicated,reclaim_bytes,reclaim_gb,kept_copies_in\r\n",
+    );
+    for fl in all {
+        let total = count_under(conn, &fl.folder).unwrap_or(0);
+        let lost = fl.victims.len() as i64;
+        let pct = if total > 0 {
+            100.0 * lost as f64 / total as f64
+        } else {
+            0.0
+        };
+        let bytes: i64 = fl.victims.iter().map(|v| v.size).sum();
+        let mut cps: Vec<(&String, &usize)> = fl.counterparts.iter().collect();
+        cps.sort_by(|a, b| b.1.cmp(a.1));
+        let kept = cps
+            .iter()
+            .take(3)
+            .map(|(folder, n)| format!("{folder} ({n})"))
+            .collect::<Vec<_>>()
+            .join("; ");
+
+        out.push_str(&format!(
+            "{},{},{},{},{:.0},{},{:.2},{}\r\n",
+            lost,
+            csv_field(&leaf_name(&fl.folder)),
+            csv_field(&fl.folder),
+            total,
+            pct,
+            bytes,
+            bytes as f64 / 1e9,
+            csv_field(&kept),
+        ));
+    }
+
+    let mut f = std::fs::File::create(&path)?;
+    f.write_all(&[0xEF, 0xBB, 0xBF])?; // UTF-8 BOM
+    f.write_all(out.as_bytes())?;
+    Ok(path)
+}
+
+fn leaf_name(folder: &str) -> String {
+    match folder.rfind(['/', '\\']) {
+        Some(i) => folder[i + 1..].to_string(),
+        None => folder.to_string(),
+    }
+}
+
+/// Quote a CSV field if needed (RFC 4180): wrap in quotes and double any quotes.
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// UTC timestamp `YYYYMMDD-HHMMSS` from Unix seconds (civil date, no deps).
+fn utc_stamp(secs: i64) -> String {
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719468;
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}{m:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
 /// Count indexed files anywhere under a folder.

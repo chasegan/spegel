@@ -29,7 +29,12 @@ fn main() -> Result<()> {
         Command::Quarantine { apply, dir, jobs } => quarantine::run(db, dir, apply, jobs),
         Command::Status => status::run(db),
         Command::Plan { mbps } => plan::run(db, mbps),
-        Command::Review { min, summary, name } => protect::review(db, min, summary, name),
+        Command::Review {
+            min,
+            summary,
+            name,
+            csv,
+        } => protect::review(db, min, summary, name, csv),
         Command::Protect { list, add, remove } => {
             protect::manage(db, list, add.as_deref(), remove.as_deref())
         }

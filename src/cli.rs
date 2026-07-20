@@ -96,6 +96,10 @@ pub enum Command {
         /// folders among a sea of camera dumps.
         #[arg(long)]
         name: Option<String>,
+        /// Write all candidate folders to a timestamped CSV in .spegel/ (for
+        /// scanning in Excel/Sheets) instead of prompting.
+        #[arg(long)]
+        csv: bool,
     },
 
     /// Manage the protected-folder list (`.spegel/protected.txt`).
