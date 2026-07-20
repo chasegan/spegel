@@ -1,0 +1,21 @@
+# Normalize line endings across Windows and macOS checkouts.
+# Text files are stored as LF in the repo and checked out as LF everywhere,
+# so diffs stay clean on both machines.
+* text=auto eol=lf
+
+# Source / config are always LF text.
+*.rs    text eol=lf
+*.toml  text eol=lf
+*.lock  text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+
+# Treat these as binary (never munge line endings).
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.db    binary
+*.ico   binary
