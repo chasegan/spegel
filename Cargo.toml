@@ -19,6 +19,7 @@ rayon = "1"
 indicatif = "0.17"
 serde_json = "1"
 dunce = "1"
+ctrlc = "3"
 
 [profile.release]
 opt-level = 3

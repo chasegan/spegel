@@ -26,6 +26,19 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
 - [x] `restore [--batch] --apply` — undo a quarantine batch.
 - [x] Keeper heuristic: oldest mtime, then shortest path, then lexicographic.
 
+### Done (enhancements)
+- [x] Batched commits in `scan` + chunked commits in `dupes` — a Ctrl-C loses
+      at most one batch/chunk; re-running resumes from cached progress.
+- [x] Graceful Ctrl-C handler (stops after current batch; double-tap force-quits).
+- [x] Git-style index discovery: default DB `<root>/.spegel/index.db`, found by
+      walking up from cwd; `--db` / `SPEGEL_DB` override. `db::open` creates
+      missing parent dirs.
+- [x] `scan` skips spegel's own `.spegel/` dir (index + quarantine live there).
+- [x] Prune only on a *complete* scan (an interrupted scan never deletes).
+- [x] `status` command — durable progress snapshot (indexed / sample-hashed /
+      full-hashed / duplicates so far / pending quarantine), read purely from the
+      index so it's identical across restarts.
+
 ### Next
 - [ ] `sync <source> <dest>` — additive, hash-verified backup mirror.
       **Never deletes on the destination.** Resumable via a manifest/ledger.
@@ -34,8 +47,6 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       - [ ] Progress + bytes/sec, resumable after interruption.
 - [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore.
 - [ ] `--exclude` globs and a `.spegelignore` file.
-- [ ] Skip spegel's own quarantine folder during `scan`.
-- [ ] `stats` command (file counts, total size, dup ratio) straight from the DB.
 
 ### Ideas / later
 - [ ] HDD tuning: read full-hash candidates in on-disk order to reduce seeks.

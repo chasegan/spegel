@@ -3,7 +3,10 @@ mod db;
 mod dupes;
 mod hashing;
 mod quarantine;
+mod resolve;
 mod scan;
+mod signal;
+mod status;
 mod sync;
 mod util;
 
@@ -14,17 +17,19 @@ use cli::{Cli, Command};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    signal::install();
+
+    let db = cli.db.as_deref();
     match cli.command {
-        Command::Scan { root, jobs } => scan::run(&cli.db, &root, jobs),
-        Command::Dupes { json, jobs } => dupes::run(&cli.db, jobs, json),
-        Command::Quarantine { apply, dir, jobs } => {
-            quarantine::run(&cli.db, dir, apply, jobs)
-        }
-        Command::Restore { batch, apply } => quarantine::restore(&cli.db, batch, apply),
+        Command::Scan { root, jobs } => scan::run(db, &root, jobs),
+        Command::Dupes { json, jobs } => dupes::run(db, jobs, json),
+        Command::Quarantine { apply, dir, jobs } => quarantine::run(db, dir, apply, jobs),
+        Command::Status => status::run(db),
+        Command::Restore { batch, apply } => quarantine::restore(db, batch, apply),
         Command::Sync {
             source,
             dest,
             apply,
-        } => sync::run(&cli.db, &source, &dest, apply),
+        } => sync::run(db, &source, &dest, apply),
     }
 }

@@ -5,9 +5,11 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "spegel", version, about, long_about = None)]
 pub struct Cli {
-    /// Path to the index database.
-    #[arg(long, global = true, default_value = "spegel.db")]
-    pub db: PathBuf,
+    /// Path to the index database. Defaults to `<root>/.spegel/index.db`,
+    /// discovered git-style by walking up from the current directory.
+    /// Overridable with the SPEGEL_DB environment variable.
+    #[arg(long, global = true)]
+    pub db: Option<PathBuf>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -53,6 +55,12 @@ pub enum Command {
         #[arg(long, default_value_t = 0)]
         jobs: usize,
     },
+
+    /// Show indexing / hashing / duplicate progress from the index.
+    ///
+    /// Reads only persisted state, so the numbers are the same before and
+    /// after a restart — a durable view of how far along a long job is.
+    Status,
 
     /// Restore quarantined files back to their original locations.
     Restore {

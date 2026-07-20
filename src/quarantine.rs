@@ -28,22 +28,31 @@ fn move_file(src: &Path, dst: &Path) -> Result<bool> {
 }
 
 /// Preview or apply a reversible quarantine of duplicate files.
-pub fn run(db_path: &Path, dir: Option<PathBuf>, apply: bool, jobs: usize) -> Result<()> {
+pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: usize) -> Result<()> {
     crate::util::install_pool(jobs);
-    let mut conn = db::open(db_path)?;
-    let groups = dupes::find_groups(&mut conn)?;
+    let db_path = crate::resolve::discover(explicit_db)?;
+    let mut conn = db::open(&db_path)?;
+    let (groups, interrupted) = dupes::find_groups(&mut conn)?;
+
+    if interrupted {
+        println!("Hashing was interrupted before completion — re-run `spegel dupes` to finish, then quarantine.");
+        return Ok(());
+    }
 
     if groups.is_empty() {
         println!("No exact duplicates found — nothing to quarantine.");
         return Ok(());
     }
 
+    // Default: a `quarantine` folder next to the index (i.e. inside `.spegel/`),
+    // which lives on the same drive as the library, so moves are fast renames
+    // and `scan` already skips it.
     let qroot = dir.unwrap_or_else(|| {
         db_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
-            .join("spegel-quarantine")
+            .join("quarantine")
     });
 
     let mut victims: Vec<(dupes::FileMeta, PathBuf)> = Vec::new();
@@ -142,8 +151,9 @@ fn tx_delete_indexed(tx: &rusqlite::Transaction, path: &str) -> Result<()> {
 }
 
 /// Move quarantined files back to their original locations.
-pub fn restore(db_path: &Path, batch: Option<String>, apply: bool) -> Result<()> {
-    let mut conn = db::open(db_path)?;
+pub fn restore(explicit_db: Option<&Path>, batch: Option<String>, apply: bool) -> Result<()> {
+    let db_path = crate::resolve::discover(explicit_db)?;
+    let mut conn = db::open(&db_path)?;
 
     let batch = match batch {
         Some(b) => b,

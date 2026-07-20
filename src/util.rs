@@ -36,6 +36,20 @@ pub fn human_bytes(n: u64) -> String {
     }
 }
 
+/// Rough "N ago" description of a past Unix timestamp, relative to now.
+pub fn ago(then_secs: i64) -> String {
+    let d = (now_secs() - then_secs).max(0);
+    if d < 60 {
+        format!("{d}s ago")
+    } else if d < 3600 {
+        format!("{}m ago", d / 60)
+    } else if d < 86400 {
+        format!("{}h ago", d / 3600)
+    } else {
+        format!("{}d ago", d / 86400)
+    }
+}
+
 /// Install a bounded global rayon thread pool. `jobs == 0` leaves the default.
 pub fn install_pool(jobs: usize) {
     if jobs > 0 {

@@ -39,10 +39,15 @@ struct Row {
     full: Option<String>,
 }
 
+/// Files hashed per committed chunk. Bounds how much hashing work a Ctrl-C can
+/// discard; cached hashes let the next run resume where this one stopped.
+const CHUNK: usize = 4096;
+
 /// Run the size -> sample-hash -> full-hash funnel and return duplicate groups,
 /// largest reclaimable-space first. Hashes are cached back into the index so
-/// repeat runs are cheap.
-pub fn find_groups(conn: &mut Connection) -> Result<Vec<Group>> {
+/// repeat runs are cheap. The bool is `true` if hashing was interrupted before
+/// completing, in which case the returned groups are incomplete.
+pub fn find_groups(conn: &mut Connection) -> Result<(Vec<Group>, bool)> {
     // Stage 1: only files whose size is shared by another file can be duplicates.
     let mut rows: Vec<Row> = {
         let mut stmt = conn.prepare(
@@ -62,11 +67,13 @@ pub fn find_groups(conn: &mut Connection) -> Result<Vec<Group>> {
         it.collect::<std::result::Result<Vec<_>, _>>()?
     };
     if rows.is_empty() {
-        return Ok(vec![]);
+        return Ok((vec![], false));
     }
 
     // Stage 2: sample-hash the survivors, then keep only (size, sample) collisions.
-    compute_missing(conn, &mut rows, false)?;
+    if compute_missing(conn, &mut rows, false)? {
+        return Ok((vec![], true));
+    }
     let mut buckets: HashMap<(i64, &str), Vec<usize>> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
         if let Some(p) = &r.partial {
@@ -86,11 +93,13 @@ pub fn find_groups(conn: &mut Connection) -> Result<Vec<Group>> {
         .map(|(_, r)| r)
         .collect();
     if rows.is_empty() {
-        return Ok(vec![]);
+        return Ok((vec![], false));
     }
 
     // Stage 3: full-hash the finalists and group by exact content.
-    compute_missing(conn, &mut rows, true)?;
+    if compute_missing(conn, &mut rows, true)? {
+        return Ok((vec![], true));
+    }
     let mut by_full: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
         if let Some(f) = &r.full {
@@ -119,12 +128,15 @@ pub fn find_groups(conn: &mut Connection) -> Result<Vec<Group>> {
         .collect();
 
     groups.sort_by(|a, b| b.reclaimable().cmp(&a.reclaimable()));
-    Ok(groups)
+    Ok((groups, false))
 }
 
 /// Compute and persist missing partial (or full) hashes for the given rows, in
-/// parallel. Updates both the database and the in-memory rows.
-fn compute_missing(conn: &mut Connection, rows: &mut [Row], full: bool) -> Result<()> {
+/// parallel, committing every `CHUNK` files. Updates both the database and the
+/// in-memory rows. Returns `true` if a Ctrl-C interrupted the run before all
+/// hashes were computed (already-computed hashes are persisted and reused next
+/// run).
+fn compute_missing(conn: &mut Connection, rows: &mut [Row], full: bool) -> Result<bool> {
     let todo: Vec<(usize, String)> = rows
         .iter()
         .enumerate()
@@ -132,46 +144,54 @@ fn compute_missing(conn: &mut Connection, rows: &mut [Row], full: bool) -> Resul
         .map(|(i, r)| (i, r.path.clone()))
         .collect();
     if todo.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let pb = bar(
         todo.len() as u64,
         if full { "Hashing (full) " } else { "Hashing (sample)" },
     );
-    let results: Vec<(usize, Option<String>)> = todo
-        .par_iter()
-        .map(|(i, path)| {
-            let p = Path::new(path);
-            let h = if full {
-                hashing::full_hash(p)
-            } else {
-                hashing::partial_hash(p)
-            };
-            pb.inc(1);
-            (*i, h.ok())
-        })
-        .collect();
-    pb.finish_and_clear();
-
     let column = if full { "full_hash" } else { "partial_hash" };
     let sql = format!("UPDATE files SET {} = ?1 WHERE path = ?2", column);
-    let tx = conn.transaction()?;
-    {
-        let mut stmt = tx.prepare(&sql)?;
-        for (i, h) in &results {
-            if let Some(h) = h {
-                stmt.execute(params![h, rows[*i].path])?;
-                if full {
-                    rows[*i].full = Some(h.clone());
+
+    let mut interrupted = false;
+    for chunk in todo.chunks(CHUNK) {
+        if crate::signal::stopped() {
+            interrupted = true;
+            break;
+        }
+        let results: Vec<(usize, Option<String>)> = chunk
+            .par_iter()
+            .map(|(i, path)| {
+                let p = Path::new(path);
+                let h = if full {
+                    hashing::full_hash(p)
                 } else {
-                    rows[*i].partial = Some(h.clone());
+                    hashing::partial_hash(p)
+                };
+                pb.inc(1);
+                (*i, h.ok())
+            })
+            .collect();
+
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(&sql)?;
+            for (i, h) in &results {
+                if let Some(h) = h {
+                    stmt.execute(params![h, rows[*i].path])?;
+                    if full {
+                        rows[*i].full = Some(h.clone());
+                    } else {
+                        rows[*i].partial = Some(h.clone());
+                    }
                 }
             }
         }
+        tx.commit()?;
     }
-    tx.commit()?;
-    Ok(())
+    pb.finish_and_clear();
+    Ok(interrupted)
 }
 
 /// Pick which file in a group to keep: oldest mtime wins (most likely the
@@ -189,13 +209,19 @@ pub fn keeper_index(files: &[FileMeta]) -> usize {
 }
 
 /// Human-readable duplicate report.
-pub fn run(db_path: &Path, jobs: usize, json: bool) -> Result<()> {
+pub fn run(explicit_db: Option<&Path>, jobs: usize, json: bool) -> Result<()> {
     crate::util::install_pool(jobs);
-    let mut conn = db::open(db_path)?;
-    let groups = find_groups(&mut conn)?;
+    let db_path = crate::resolve::discover(explicit_db)?;
+    let mut conn = db::open(&db_path)?;
+    let (groups, interrupted) = find_groups(&mut conn)?;
 
     if json {
         print_json(&groups);
+        return Ok(());
+    }
+
+    if interrupted {
+        println!("Interrupted before hashing finished. Progress saved — re-run `spegel dupes` to continue.");
         return Ok(());
     }
 

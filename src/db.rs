@@ -43,6 +43,14 @@ ON CONFLICT(path) DO UPDATE SET \
 
 /// Open (creating if needed) the index database and ensure the schema exists.
 pub fn open(path: &Path) -> Result<Connection> {
+    // SQLite won't create missing parent directories; do it ourselves so an
+    // explicit --db path (or SPEGEL_DB) in a new folder just works.
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+    }
     let conn = Connection::open(path)
         .with_context(|| format!("opening database {}", path.display()))?;
     conn.execute_batch(SCHEMA)?;
