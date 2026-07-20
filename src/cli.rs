@@ -86,6 +86,16 @@ pub enum Command {
         /// Only show folders that would lose at least this many files.
         #[arg(long, default_value_t = 3)]
         min: usize,
+        /// Don't prompt — just summarise how many folders you'd step through and
+        /// how concentrated the duplicates are.
+        #[arg(long)]
+        summary: bool,
+        /// Only consider folders whose path contains any of these
+        /// comma-separated substrings (case-insensitive), e.g.
+        /// --name "favourites,best,to save,keep". Great for finding curated
+        /// folders among a sea of camera dumps.
+        #[arg(long)]
+        name: Option<String>,
     },
 
     /// Manage the protected-folder list (`.spegel/protected.txt`).

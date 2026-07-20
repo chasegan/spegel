@@ -164,7 +164,12 @@ struct FolderLoss {
 /// Interactive review: step through folders that would lose files to
 /// quarantine, highest-impact first, and let the user protect the intentional
 /// selections. Protected folders are appended to `.spegel/protected.txt`.
-pub fn review(explicit_db: Option<&Path>, min: usize) -> Result<()> {
+pub fn review(
+    explicit_db: Option<&Path>,
+    min: usize,
+    summary: bool,
+    name: Option<String>,
+) -> Result<()> {
     let db_path = resolve::discover(explicit_db)?;
     let mut conn = db::open(&db_path)?;
     let (groups, interrupted) = dupes::find_groups(&mut conn)?;
@@ -200,9 +205,38 @@ pub fn review(explicit_db: Option<&Path>, min: usize) -> Result<()> {
         }
     }
 
-    let mut folders: Vec<FolderLoss> = by_folder.into_values().filter(|f| f.victims.len() >= min).collect();
-    folders.sort_by(|a, b| b.victims.len().cmp(&a.victims.len()));
+    let mut all: Vec<FolderLoss> = by_folder.into_values().collect();
 
+    // Optional name filter: keep only folders whose path contains one of the
+    // given substrings — handy for finding curated folders among camera dumps.
+    if let Some(name) = &name {
+        let needles: Vec<String> = name
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !needles.is_empty() {
+            all.retain(|f| {
+                let lower = f.folder.to_lowercase();
+                needles.iter().any(|n| lower.contains(n))
+            });
+        }
+    }
+
+    all.sort_by(|a, b| b.victims.len().cmp(&a.victims.len()));
+
+    if all.is_empty() {
+        let scope = if name.is_some() { " matching that name" } else { "" };
+        println!("No folders would lose files{scope} (already protected, unique, or filtered out).");
+        return Ok(());
+    }
+
+    if summary {
+        print_summary(&all);
+        return Ok(());
+    }
+
+    let folders: Vec<&FolderLoss> = all.iter().filter(|f| f.victims.len() >= min).collect();
     if folders.is_empty() {
         println!("No folders would lose at least {min} files. (Try `--min 1`.)");
         return Ok(());
@@ -271,6 +305,58 @@ pub fn review(explicit_db: Option<&Path>, min: usize) -> Result<()> {
     }
     finish(&db_path, &protected, newly)?;
     Ok(())
+}
+
+/// Non-interactive overview: how many folders you'd review and how concentrated
+/// the duplicates are, so you can judge the effort before starting.
+fn print_summary(all: &[FolderLoss]) {
+    let total_folders = all.len();
+    let total_victims: usize = all.iter().map(|f| f.victims.len()).sum();
+    let total_bytes: i64 = all.iter().flat_map(|f| f.victims.iter()).map(|v| v.size).sum();
+
+    println!(
+        "{} redundant files ({}) would be quarantined, across {} folders.\n",
+        commas(total_victims),
+        human(total_bytes),
+        commas(total_folders),
+    );
+
+    println!("Folders you'd step through at each --min threshold:");
+    for t in [1usize, 5, 10, 25, 50, 100] {
+        let n = all.iter().filter(|f| f.victims.len() >= t).count();
+        println!("   --min {:<4}{:>8} folders", t, commas(n));
+    }
+
+    println!("\nConcentration (folders sorted by files lost, biggest first):");
+    for k in [10usize, 50, 100, 250] {
+        if k > total_folders {
+            continue;
+        }
+        let covered: usize = all.iter().take(k).map(|f| f.victims.len()).sum();
+        let pct = 100.0 * covered as f64 / total_victims.max(1) as f64;
+        println!("   top {k:>4} folders cover {:>9} files ({pct:.0}%)", commas(covered));
+    }
+
+    let show = all.len().min(15);
+    println!("\nBiggest {show} folders (files that would be quarantined from each):");
+    for f in all.iter().take(show) {
+        println!("   {:>8}  {}", commas(f.victims.len()), f.folder);
+    }
+
+    println!("\nMost files usually sit in a few big import/SD folders — they appear first");
+    println!("in `spegel review`, and `--min` hides the long tail of tiny folders.");
+}
+
+fn commas(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn finish(db_path: &Path, protected: &[String], newly: usize) -> Result<()> {
