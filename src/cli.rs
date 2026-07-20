@@ -62,6 +62,24 @@ pub enum Command {
     /// after a restart — a durable view of how far along a long job is.
     Status,
 
+    /// Reset the index. Pick a scope; nothing happens without one.
+    ///
+    /// For ordinary staleness (moved/added/deleted files) you usually don't
+    /// need this — just re-run `scan`, which is incremental and keeps the
+    /// expensive hash cache.
+    Reset {
+        /// Clear cached hashes only, forcing a re-hash on the next `dupes`.
+        /// Keeps the file list, so no re-scan is needed.
+        #[arg(long)]
+        hashes: bool,
+        /// Delete the entire index database (a full re-scan + re-hash follows).
+        #[arg(long)]
+        all: bool,
+        /// Confirm a destructive reset (required for --all).
+        #[arg(long)]
+        yes: bool,
+    },
+
     /// Restore quarantined files back to their original locations.
     Restore {
         /// Restore a specific batch id. Defaults to the most recent batch.

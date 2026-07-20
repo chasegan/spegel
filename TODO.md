@@ -38,6 +38,10 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
 - [x] `status` command — durable progress snapshot (indexed / sample-hashed /
       full-hashed / duplicates so far / pending quarantine), read purely from the
       index so it's identical across restarts.
+- [x] `reset` command — `--hashes` (clear cached hashes, keep file list, no
+      re-scan) or `--all` (delete the index). `--all` refuses when files are
+      quarantined-but-not-restored (would orphan the restore map) unless
+      `--yes`; even then the quarantined files themselves are left on disk.
 
 ### Next
 - [ ] `sync <source> <dest>` — additive, hash-verified backup mirror.

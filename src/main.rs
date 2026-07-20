@@ -3,6 +3,7 @@ mod db;
 mod dupes;
 mod hashing;
 mod quarantine;
+mod reset;
 mod resolve;
 mod scan;
 mod signal;
@@ -25,6 +26,7 @@ fn main() -> Result<()> {
         Command::Dupes { json, jobs } => dupes::run(db, jobs, json),
         Command::Quarantine { apply, dir, jobs } => quarantine::run(db, dir, apply, jobs),
         Command::Status => status::run(db),
+        Command::Reset { hashes, all, yes } => reset::run(db, hashes, all, yes),
         Command::Restore { batch, apply } => quarantine::restore(db, batch, apply),
         Command::Sync {
             source,
