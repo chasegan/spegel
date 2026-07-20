@@ -27,7 +27,12 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Scan { root, jobs } => scan::run(db, &root, jobs),
         Command::Dupes { json, jobs } => dupes::run(db, jobs, json),
-        Command::Quarantine { apply, dir, jobs } => quarantine::run(db, dir, apply, jobs),
+        Command::Quarantine {
+            apply,
+            dir,
+            jobs,
+            no_breadcrumbs,
+        } => quarantine::run(db, dir, apply, jobs, no_breadcrumbs),
         Command::Status => status::run(db),
         Command::Plan { mbps } => plan::run(db, mbps),
         Command::Review {

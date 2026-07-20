@@ -9,6 +9,76 @@ use crate::protect::{self, Matcher};
 use crate::resolve;
 use crate::util::{now_secs, utc_stamp};
 
+/// Filename for the record breadcrumb quarantine leaves behind.
+pub const RECORD_FILENAME: &str = "_duplicate_copies_removed_see_here.txt";
+
+/// A file that was actually moved to quarantine out of a folder.
+pub struct MovedRecord {
+    pub file_name: String,
+    pub master_path: String,
+    pub quarantine_path: String,
+}
+
+/// Write a record breadcrumb into each folder that had files quarantined,
+/// listing exactly what was moved out, each file's master (kept) copy, and
+/// where the moved copy now sits — plus the restore command. Returns
+/// (written, failed).
+pub fn write_move_records(
+    by_folder: &HashMap<String, Vec<MovedRecord>>,
+    batch: &str,
+    filename: &str,
+) -> (usize, usize) {
+    let stamp = utc_stamp(now_secs());
+    let mut written = 0usize;
+    let mut failed = 0usize;
+    for (folder, recs) in by_folder {
+        let path = Path::new(folder).join(filename);
+        match write_utf8_bom(&path, &render_move(recs, batch, &stamp)) {
+            Ok(()) => written += 1,
+            Err(e) => {
+                eprintln!("  ! breadcrumb {}: {e:#}", path.display());
+                failed += 1;
+            }
+        }
+    }
+    (written, failed)
+}
+
+fn render_move(recs: &[MovedRecord], batch: &str, stamp: &str) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "{} file(s) were MOVED OUT of this folder by spegel on {stamp} UTC.\r\n",
+        recs.len()
+    ));
+    s.push_str(&format!("Batch: {batch}\r\n"));
+    s.push_str("They were exact duplicates. Below is each moved file, its kept \"master\"\r\n");
+    s.push_str("copy, and where the moved copy now sits in quarantine.\r\n\r\n");
+
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for r in recs {
+        *counts.entry(parent_of(&r.master_path)).or_insert(0) += 1;
+    }
+    let mut summary: Vec<(&&str, &usize)> = counts.iter().collect();
+    summary.sort_by(|a, b| b.1.cmp(a.1));
+    s.push_str("MASTER COPIES ARE IN:\r\n");
+    for (folder, n) in summary {
+        s.push_str(&format!("   {n:>6} file(s)  {folder}\r\n"));
+    }
+
+    let mut rows: Vec<&MovedRecord> = recs.iter().collect();
+    rows.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    s.push_str("\r\nMOVED FILE  ->  MASTER COPY  ->  QUARANTINE LOCATION:\r\n");
+    for r in rows {
+        s.push_str(&format!("   {}\r\n", r.file_name));
+        s.push_str(&format!("       master:    {}\r\n", r.master_path));
+        s.push_str(&format!("       moved to:  {}\r\n", r.quarantine_path));
+    }
+    s.push_str(&format!(
+        "\r\nRestore everything from this batch with:\r\n   spegel restore --batch {batch} --apply\r\n"
+    ));
+    s
+}
+
 /// One duplicate file in a folder, with a pointer to the master copy kept.
 struct Removed {
     file_name: String,

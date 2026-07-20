@@ -57,6 +57,9 @@ pub enum Command {
         /// Parallel worker threads for hashing (0 = auto).
         #[arg(long, default_value_t = 0)]
         jobs: usize,
+        /// Don't leave a breadcrumb record file in folders that lose files.
+        #[arg(long)]
+        no_breadcrumbs: bool,
     },
 
     /// Show indexing / hashing / duplicate progress from the index.

@@ -91,6 +91,15 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       (master-folder summary + per-file → master mapping). Moves nothing;
       dry-run unless `--apply`; `--min`/`--name` filters; `--filename` override.
       Skips protected folders. UTF-8 BOM + CRLF for Notepad.
+- [x] `quarantine --apply` writes a *record* breadcrumb (same filename) into each
+      folder it empties: the files actually moved, each file's master copy, the
+      quarantine location it went to, the batch id, and the restore command.
+      Default-on; `--no-breadcrumbs` to skip; dry-run announces it. Supersedes a
+      pre-move breadcrumb in the same folder.
+- [x] `protect --test <path-or-glob>` — non-destructive blast-radius preview
+      (folders + files matched) without adding to the list. Caught folders whose
+      names carry an invisible Private Use Area char (U+F028) — exact match
+      fails, globs work.
 
 ### Next
 - [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore,

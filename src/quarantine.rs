@@ -27,8 +27,30 @@ fn move_file(src: &Path, dst: &Path) -> Result<bool> {
     }
 }
 
+/// Directory component of a path (everything before the last separator).
+fn parent_dir(path: &str) -> &str {
+    match path.rfind(['/', '\\']) {
+        Some(i) => &path[..i],
+        None => path,
+    }
+}
+
+/// Final path component (the file name).
+fn file_name(path: &str) -> String {
+    match path.rfind(['/', '\\']) {
+        Some(i) => path[i + 1..].to_string(),
+        None => path.to_string(),
+    }
+}
+
 /// Preview or apply a reversible quarantine of duplicate files.
-pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: usize) -> Result<()> {
+pub fn run(
+    explicit_db: Option<&Path>,
+    dir: Option<PathBuf>,
+    apply: bool,
+    jobs: usize,
+    no_breadcrumbs: bool,
+) -> Result<()> {
     crate::util::install_pool(jobs);
     let db_path = crate::resolve::discover(explicit_db)?;
     let mut conn = db::open(&db_path)?;
@@ -92,6 +114,15 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
         if spared > 0 {
             println!("{spared} duplicate(s) spared by {} protected entr(y/ies).", matcher.entries());
         }
+        if !no_breadcrumbs && !victims.is_empty() {
+            let folders: std::collections::HashSet<&str> =
+                victims.iter().map(|(f, _)| parent_dir(&f.path)).collect();
+            println!(
+                "A breadcrumb record ('{}') would be written into each of the {} affected folder(s). Use --no-breadcrumbs to skip.",
+                crate::breadcrumbs::RECORD_FILENAME,
+                folders.len(),
+            );
+        }
         return Ok(());
     }
 
@@ -100,6 +131,10 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
     let mut moved = 0usize;
     let mut copied_across = 0usize;
     let mut failed = 0usize;
+
+    // Per source folder, the files actually moved out — for the record breadcrumb.
+    let mut records: std::collections::HashMap<String, Vec<crate::breadcrumbs::MovedRecord>> =
+        std::collections::HashMap::new();
 
     let tx = conn.transaction()?;
     {
@@ -110,6 +145,7 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
         )?;
         for g in &groups {
             let keep = dupes::keeper_index(&g.files);
+            let master_path = g.files[keep].path.clone();
             for (i, f) in g.files.iter().enumerate() {
                 if i == keep {
                     continue;
@@ -131,6 +167,14 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
                             f.size,
                             moved_at,
                         ])?;
+                        records
+                            .entry(parent_dir(&f.path).to_string())
+                            .or_default()
+                            .push(crate::breadcrumbs::MovedRecord {
+                                file_name: file_name(&f.path),
+                                master_path: master_path.clone(),
+                                quarantine_path: dst.to_string_lossy().into_owned(),
+                            });
                         // The moved file no longer lives at its old path.
                         tx_delete_indexed(&tx, &f.path)?;
                         moved += 1;
@@ -144,6 +188,21 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
         }
     }
     tx.commit()?;
+
+    if !no_breadcrumbs && !records.is_empty() {
+        let (written, bad) = crate::breadcrumbs::write_move_records(
+            &records,
+            &batch,
+            crate::breadcrumbs::RECORD_FILENAME,
+        );
+        println!(
+            "Left a '{}' record in {written} folder(s).",
+            crate::breadcrumbs::RECORD_FILENAME
+        );
+        if bad > 0 {
+            println!("({bad} breadcrumb file(s) could not be written.)");
+        }
+    }
 
     println!(
         "Quarantined {moved} files to {} ({} reclaimed). Batch: {batch}",
