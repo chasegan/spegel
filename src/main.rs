@@ -3,6 +3,7 @@ mod db;
 mod dupes;
 mod hashing;
 mod plan;
+mod protect;
 mod quarantine;
 mod reset;
 mod resolve;
@@ -28,6 +29,10 @@ fn main() -> Result<()> {
         Command::Quarantine { apply, dir, jobs } => quarantine::run(db, dir, apply, jobs),
         Command::Status => status::run(db),
         Command::Plan { mbps } => plan::run(db, mbps),
+        Command::Review { min } => protect::review(db, min),
+        Command::Protect { list, add, remove } => {
+            protect::manage(db, list, add.as_deref(), remove.as_deref())
+        }
         Command::Reset { hashes, all, yes } => reset::run(db, hashes, all, yes),
         Command::Restore { batch, apply } => quarantine::restore(db, batch, apply),
         Command::Sync {

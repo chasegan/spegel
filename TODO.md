@@ -64,9 +64,23 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       deleted. (No persistent DB needed; comparison is metadata-only, like
       rsync's default — content is never hashed unless you pass --verify.)
 
+### Done (protected folders)
+- [x] Protected folders: files inside them are never quarantined (keeps curated
+      "favourites"/"best" copies). Semantics: protected copies always kept;
+      among the rest, normal keeper logic still reclaims accidental dumps.
+- [x] `review` — interactive, impact-first walkthrough of folders that would
+      lose files; shows victims count, % of folder that's duplicated, and where
+      the kept copies live; [y]es/[n]o/[o]pen/[s]kip/[q]uit. Saves choices to
+      `.spegel/protected.txt`.
+- [x] `protect --list/--add/--remove` + hand-editable `protected.txt`. Matching
+      is separator- and (on Windows) case-insensitive; `--add` canonicalises the
+      path so forward slashes / trailing slashes / relative paths still match.
+- [x] `quarantine` skips protected files and reports how many were spared.
+
 ### Next
 - [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore,
-      sync no-delete + resume.
+      sync no-delete + resume, protected-folder sparing.
+- [ ] `review`: persist "no" answers so declined folders aren't re-shown.
 - [ ] `--exclude` globs and a `.spegelignore` file.
 - [ ] `sync`: progress bar with a known total (pre-count pass) + ETA.
 - [ ] `sync`: optional `--prune-with-confirmation` (opt-in only; never default).

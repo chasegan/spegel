@@ -76,6 +76,31 @@ pub enum Command {
         mbps: u64,
     },
 
+    /// Interactively review folders that would lose files to quarantine and
+    /// protect the intentional selections (e.g. "favourites"/"best").
+    ///
+    /// Steps through the highest-impact folders first; your choices are saved
+    /// to an editable `.spegel/protected.txt`. Files in a protected folder are
+    /// never quarantined.
+    Review {
+        /// Only show folders that would lose at least this many files.
+        #[arg(long, default_value_t = 3)]
+        min: usize,
+    },
+
+    /// Manage the protected-folder list (`.spegel/protected.txt`).
+    Protect {
+        /// List currently protected folders.
+        #[arg(long)]
+        list: bool,
+        /// Add a folder to the protected list.
+        #[arg(long, value_name = "PATH")]
+        add: Option<PathBuf>,
+        /// Remove a folder from the protected list.
+        #[arg(long, value_name = "PATH")]
+        remove: Option<PathBuf>,
+    },
+
     /// Reset the index. Pick a scope; nothing happens without one.
     ///
     /// For ordinary staleness (moved/added/deleted files) you usually don't

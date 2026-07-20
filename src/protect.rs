@@ -1,0 +1,310 @@
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+
+use crate::db;
+use crate::dupes::{self, FileMeta};
+use crate::resolve;
+
+const HEADER: &str = "\
+# spegel protected folders — files under these folders are NEVER quarantined.
+# One absolute folder path per line. Lines starting with # are ignored.
+# Edit by hand or add entries via `spegel review` / `spegel protect --add`.
+";
+
+/// Path to the protected-list file, alongside the index (`.spegel/protected.txt`).
+pub fn file_path(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("protected.txt")
+}
+
+/// Normalise a folder entry: trim whitespace and any trailing separators.
+fn normalize(folder: &str) -> String {
+    folder.trim().trim_end_matches(['/', '\\']).to_string()
+}
+
+/// Load the protected-folder list (normalised, comments/blanks removed).
+pub fn load(db_path: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(content) = std::fs::read_to_string(file_path(db_path)) {
+        for line in content.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            out.push(normalize(t));
+        }
+    }
+    out
+}
+
+/// Rewrite the protected-list file (with header) from `entries`.
+pub fn save(db_path: &Path, entries: &[String]) -> Result<()> {
+    let p = file_path(db_path);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::File::create(&p)?;
+    f.write_all(HEADER.as_bytes())?;
+    for e in entries {
+        writeln!(f, "{e}")?;
+    }
+    Ok(())
+}
+
+/// Canonical form for comparison: unify separators (so `/` and `\` are
+/// equivalent) and, on Windows, ignore case — matching its filesystems.
+fn canon(s: &str) -> String {
+    let unified = s.replace('\\', "/");
+    if cfg!(windows) {
+        unified.to_lowercase()
+    } else {
+        unified
+    }
+}
+
+/// Resolve a user-supplied folder to the same form the index stores, so hand
+/// entries (relative, forward slashes, trailing slash) still match. Falls back
+/// to the given path if it can't be canonicalised (e.g. already deleted).
+fn resolve_folder(p: &Path) -> String {
+    let s = match dunce::canonicalize(p) {
+        Ok(c) => c.to_string_lossy().into_owned(),
+        Err(_) => p.to_string_lossy().into_owned(),
+    };
+    normalize(&s)
+}
+
+/// Whether one canonical folder equals another.
+fn eq_folder(a: &str, b: &str) -> bool {
+    canon(a) == canon(b)
+}
+
+/// Case/separator-insensitive check that `path` lives under `folder`.
+fn same_prefix(path: &str, folder: &str) -> bool {
+    let p = canon(path);
+    let f = canon(folder);
+    if !p.starts_with(&f) {
+        return false;
+    }
+    // Require a separator boundary so `/a/foo` doesn't match folder `/a/fo`.
+    matches!(p.as_bytes().get(f.len()), Some(b'/'))
+}
+
+/// Whether a file path lives inside any protected folder.
+pub fn is_protected(path: &str, protected: &[String]) -> bool {
+    protected.iter().any(|folder| same_prefix(path, folder))
+}
+
+/// Directory component of a path (everything before the last separator).
+fn parent_of(path: &str) -> &str {
+    match path.rfind(['/', '\\']) {
+        Some(i) => &path[..i],
+        None => path,
+    }
+}
+
+/// Non-interactive management: `--list` / `--add` / `--remove`.
+pub fn manage(
+    explicit_db: Option<&Path>,
+    list: bool,
+    add: Option<&Path>,
+    remove: Option<&Path>,
+) -> Result<()> {
+    let db_path = resolve::discover(explicit_db)?;
+    let mut entries = load(&db_path);
+
+    if let Some(a) = add {
+        let norm = resolve_folder(a);
+        if entries.iter().any(|e| eq_folder(e, &norm)) {
+            println!("Already protected: {norm}");
+        } else {
+            entries.push(norm.clone());
+            save(&db_path, &entries)?;
+            println!("Protected: {norm}");
+        }
+    }
+    if let Some(r) = remove {
+        let norm = resolve_folder(r);
+        let before = entries.len();
+        entries.retain(|e| !eq_folder(e, &norm));
+        save(&db_path, &entries)?;
+        if entries.len() < before {
+            println!("Unprotected: {norm}");
+        } else {
+            println!("Not in the list: {norm}");
+        }
+    }
+    if list || (add.is_none() && remove.is_none()) {
+        if entries.is_empty() {
+            println!("No protected folders. Add some with `spegel review` or `spegel protect --add <path>`.");
+        } else {
+            println!("Protected folders ({}):", entries.len());
+            for e in &entries {
+                println!("  {e}");
+            }
+            println!("\nEdit directly: {}", file_path(&db_path).display());
+        }
+    }
+    Ok(())
+}
+
+/// Per-folder summary of what quarantine would remove from it.
+struct FolderLoss {
+    folder: String,
+    victims: Vec<FileMeta>,
+    /// Where the kept copies of those victims live: folder -> count.
+    counterparts: HashMap<String, usize>,
+}
+
+/// Interactive review: step through folders that would lose files to
+/// quarantine, highest-impact first, and let the user protect the intentional
+/// selections. Protected folders are appended to `.spegel/protected.txt`.
+pub fn review(explicit_db: Option<&Path>, min: usize) -> Result<()> {
+    let db_path = resolve::discover(explicit_db)?;
+    let mut conn = db::open(&db_path)?;
+    let (groups, interrupted) = dupes::find_groups(&mut conn)?;
+    if interrupted {
+        println!("Hashing isn't finished — run `spegel dupes` first, then review.");
+        return Ok(());
+    }
+    if groups.is_empty() {
+        println!("No exact duplicates found — nothing to review.");
+        return Ok(());
+    }
+
+    let mut protected = load(&db_path);
+
+    // Aggregate the would-be quarantine victims by their folder, skipping any
+    // already protected.
+    let mut by_folder: HashMap<String, FolderLoss> = HashMap::new();
+    for g in &groups {
+        let keep = dupes::keeper_index(&g.files);
+        let keeper_folder = parent_of(&g.files[keep].path).to_string();
+        for (i, f) in g.files.iter().enumerate() {
+            if i == keep || is_protected(&f.path, &protected) {
+                continue;
+            }
+            let folder = parent_of(&f.path).to_string();
+            let entry = by_folder.entry(folder.clone()).or_insert_with(|| FolderLoss {
+                folder,
+                victims: Vec::new(),
+                counterparts: HashMap::new(),
+            });
+            entry.victims.push(f.clone());
+            *entry.counterparts.entry(keeper_folder.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let mut folders: Vec<FolderLoss> = by_folder.into_values().filter(|f| f.victims.len() >= min).collect();
+    folders.sort_by(|a, b| b.victims.len().cmp(&a.victims.len()));
+
+    if folders.is_empty() {
+        println!("No folders would lose at least {min} files. (Try `--min 1`.)");
+        return Ok(());
+    }
+
+    println!(
+        "{} folders would lose files to quarantine. Protect the intentional selections.",
+        folders.len()
+    );
+    println!("For each: [y]es protect  [n]o  [o]pen  [s]kip  [q]uit\n");
+
+    let stdin = std::io::stdin();
+    let mut newly = 0usize;
+    for (idx, fl) in folders.iter().enumerate() {
+        let total = count_under(&conn, &fl.folder).unwrap_or(fl.victims.len() as i64);
+        let reclaim: i64 = fl.victims.iter().map(|v| v.size).sum();
+
+        println!("[{}/{}]  {}", idx + 1, folders.len(), fl.folder);
+        println!(
+            "        would lose {} of {} files here  ({})",
+            fl.victims.len(),
+            total,
+            human(reclaim),
+        );
+        let mut cps: Vec<(&String, &usize)> = fl.counterparts.iter().collect();
+        cps.sort_by(|a, b| b.1.cmp(a.1));
+        let shown: Vec<String> = cps
+            .iter()
+            .take(3)
+            .map(|(folder, n)| format!("{} [{}]", folder, n))
+            .collect();
+        println!("        kept copies live in: {}", shown.join(", "));
+
+        loop {
+            print!("        protect? [y/n/o/s/q] ");
+            std::io::stdout().flush().ok();
+            let mut line = String::new();
+            if stdin.lock().read_line(&mut line)? == 0 {
+                println!("\n(end of input — stopping)");
+                finish(&db_path, &protected, newly)?;
+                return Ok(());
+            }
+            match line.trim().chars().next().map(|c| c.to_ascii_lowercase()) {
+                Some('y') => {
+                    protected.push(fl.folder.clone());
+                    save(&db_path, &protected)?;
+                    newly += 1;
+                    println!("        ✓ protected\n");
+                    break;
+                }
+                Some('n') | Some('s') => {
+                    println!();
+                    break;
+                }
+                Some('o') => {
+                    open_in_file_manager(&fl.folder);
+                    // re-prompt the same folder
+                }
+                Some('q') => {
+                    finish(&db_path, &protected, newly)?;
+                    return Ok(());
+                }
+                _ => println!("        (y=protect, n=no, o=open, s=skip, q=quit)"),
+            }
+        }
+    }
+    finish(&db_path, &protected, newly)?;
+    Ok(())
+}
+
+fn finish(db_path: &Path, protected: &[String], newly: usize) -> Result<()> {
+    save(db_path, protected)?;
+    println!(
+        "Protected {newly} new folder(s). Total: {}. List: {}",
+        protected.len(),
+        file_path(db_path).display()
+    );
+    if newly > 0 {
+        println!("Run `spegel quarantine` to see the plan with these folders spared.");
+    }
+    Ok(())
+}
+
+/// Count indexed files anywhere under a folder.
+fn count_under(conn: &rusqlite::Connection, folder: &str) -> Result<i64> {
+    let sep = std::path::MAIN_SEPARATOR;
+    let like = format!("{folder}{sep}%");
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM files WHERE path LIKE ?1", [like], |r| {
+        r.get(0)
+    })?;
+    Ok(n)
+}
+
+fn open_in_file_manager(path: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+fn human(n: i64) -> String {
+    crate::util::human_bytes(n.max(0) as u64)
+}

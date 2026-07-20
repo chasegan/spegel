@@ -55,11 +55,19 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
             .join("quarantine")
     });
 
+    // Files inside protected folders (e.g. "favourites") are never quarantined.
+    let protected = crate::protect::load(&db_path);
+    let mut spared = 0usize;
+
     let mut victims: Vec<(dupes::FileMeta, PathBuf)> = Vec::new();
     for g in &groups {
         let keep = dupes::keeper_index(&g.files);
         for (i, f) in g.files.iter().enumerate() {
             if i == keep {
+                continue;
+            }
+            if crate::protect::is_protected(&f.path, &protected) {
+                spared += 1;
                 continue;
             }
             let dst = mirror_path(&qroot, Path::new(&f.path));
@@ -80,6 +88,9 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
             qroot.display(),
             human_bytes(reclaim as u64),
         );
+        if spared > 0 {
+            println!("{spared} duplicate(s) spared by {} protected folder(s).", protected.len());
+        }
         return Ok(());
     }
 
@@ -100,6 +111,9 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
             let keep = dupes::keeper_index(&g.files);
             for (i, f) in g.files.iter().enumerate() {
                 if i == keep {
+                    continue;
+                }
+                if crate::protect::is_protected(&f.path, &protected) {
                     continue;
                 }
                 let dst = mirror_path(&qroot, Path::new(&f.path));
@@ -135,6 +149,9 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
         qroot.display(),
         human_bytes(reclaim as u64),
     );
+    if spared > 0 {
+        println!("Spared {spared} duplicate(s) inside {} protected folder(s).", protected.len());
+    }
     if copied_across > 0 {
         println!("({copied_across} were copied across volumes — slower than same-drive moves.)");
     }
