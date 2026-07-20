@@ -34,6 +34,7 @@ fn main() -> Result<()> {
             source,
             dest,
             apply,
-        } => sync::run(db, &source, &dest, apply),
+            verify,
+        } => sync::run(db, &source, &dest, apply, verify),
     }
 }

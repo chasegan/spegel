@@ -49,14 +49,21 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
 - [x] Sample hash now reads head + middle + tail (was head + tail), so
       uncompressed same-size, same-header images separate without a full read.
 
+### Done (sync)
+- [x] `sync <source> <dest>` — additive one-way mirror. Copies new + changed
+      files (size/mtime compare, 2s tolerance for exFAT) and **never deletes**
+      on the destination. Atomic copy (temp file + rename), preserves mtime so
+      re-runs skip unchanged files (resume-friendly), honours Ctrl-C, skips the
+      `.spegel/` dir, and refuses overlapping source/dest. Dry-run by default;
+      `--apply` copies, `--verify` re-reads each copy and hash-checks it.
+      Index-independent, so it never contends with a running scan/dupes.
+
 ### Next
-- [ ] `sync <source> <dest>` — additive, hash-verified backup mirror.
-      **Never deletes on the destination.** Resumable via a manifest/ledger.
-      - [ ] Copy new + changed files (compare size/mtime, verify by hash).
-      - [ ] `--prune-with-confirmation` opt-in only; default keeps orphans.
-      - [ ] Progress + bytes/sec, resumable after interruption.
-- [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore.
+- [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore,
+      sync no-delete + resume.
 - [ ] `--exclude` globs and a `.spegelignore` file.
+- [ ] `sync`: progress bar with a known total (pre-count pass) + ETA.
+- [ ] `sync`: optional `--prune-with-confirmation` (opt-in only; never default).
 
 ### Ideas / later
 - [ ] HDD tuning: read full-hash candidates in on-disk order to reduce seeks.

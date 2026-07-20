@@ -101,7 +101,9 @@ pub enum Command {
         apply: bool,
     },
 
-    /// (stub) Mirror files to a backup drive without deleting on destination.
+    /// Mirror files to a backup drive. Additive: copies new/changed files and
+    /// NEVER deletes anything on the destination (wiping the source can't wipe
+    /// the backup). Dry-run unless --apply.
     Sync {
         /// Source directory.
         source: PathBuf,
@@ -110,5 +112,8 @@ pub enum Command {
         /// Actually copy files. Without this it is a dry run.
         #[arg(long)]
         apply: bool,
+        /// Re-read each copied file and compare its BLAKE3 hash to the source.
+        #[arg(long)]
+        verify: bool,
     },
 }
