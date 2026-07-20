@@ -86,9 +86,19 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       cross `/`, `**` does). `protect --list/--add` show a match-count preview
       (folders + files) so you see the blast radius before quarantining.
 
+- [x] `breadcrumbs` — write a `_duplicate_copies_removed_see_here.txt` into each
+      folder that holds duplicates, naming where the master (kept) copies live
+      (master-folder summary + per-file → master mapping). Moves nothing;
+      dry-run unless `--apply`; `--min`/`--name` filters; `--filename` override.
+      Skips protected folders. UTF-8 BOM + CRLF for Notepad.
+
 ### Next
 - [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore,
-      sync no-delete + resume, protected-folder sparing.
+      sync no-delete + resume, protected-folder sparing, breadcrumbs.
+- [ ] `breadcrumbs`/`scan`: optionally ignore spegel breadcrumb files so two
+      identical breadcrumbs can't later be flagged as duplicates of each other.
+- [ ] Breadcrumbs are a snapshot — regenerate (`--apply` overwrites) after
+      changing protection or keeper rules. Consider a `--clean` to remove them.
 - [ ] `review`: persist "no" answers so declined folders aren't re-shown.
 - [ ] `--exclude` globs and a `.spegelignore` file.
 - [ ] `sync`: progress bar with a known total (pre-count pass) + ETA.

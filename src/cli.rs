@@ -76,6 +76,25 @@ pub enum Command {
         mbps: u64,
     },
 
+    /// Drop a breadcrumb file into each folder that has duplicates, naming where
+    /// the master (kept) copies live. Moves nothing — purely informational, for
+    /// navigating masters during manual review. Dry-run unless --apply.
+    Breadcrumbs {
+        /// Actually write the files. Without this it is a dry run.
+        #[arg(long)]
+        apply: bool,
+        /// Only annotate folders with at least this many duplicate files.
+        #[arg(long, default_value_t = 1)]
+        min: usize,
+        /// Only annotate folders whose path contains any of these
+        /// comma-separated substrings (case-insensitive).
+        #[arg(long)]
+        name: Option<String>,
+        /// Name of the breadcrumb file written into each folder.
+        #[arg(long, default_value = "_duplicate_copies_removed_see_here.txt")]
+        filename: String,
+    },
+
     /// Interactively review folders that would lose files to quarantine and
     /// protect the intentional selections (e.g. "favourites"/"best").
     ///

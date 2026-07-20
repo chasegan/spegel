@@ -1,3 +1,4 @@
+mod breadcrumbs;
 mod cli;
 mod db;
 mod dupes;
@@ -35,6 +36,12 @@ fn main() -> Result<()> {
             name,
             csv,
         } => protect::review(db, min, summary, name, csv),
+        Command::Breadcrumbs {
+            apply,
+            min,
+            name,
+            filename,
+        } => breadcrumbs::run(db, apply, min, name, filename),
         Command::Protect { list, add, remove } => {
             protect::manage(db, list, add.as_deref(), remove.as_deref())
         }
