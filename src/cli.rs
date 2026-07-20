@@ -34,7 +34,10 @@ pub enum Command {
         /// Emit machine-readable JSON instead of a human report.
         #[arg(long)]
         json: bool,
-        /// Parallel worker threads for hashing (0 = auto).
+        /// Parallel worker threads for hashing (0 = auto = one per core).
+        /// On a spinning/external hard drive, try `--jobs 1` or `2`: fewer
+        /// concurrent readers means far less head-seeking and often *faster*
+        /// full hashing. Use the default (or higher) on an SSD.
         #[arg(long, default_value_t = 0)]
         jobs: usize,
     },

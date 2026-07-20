@@ -137,7 +137,7 @@ pub fn find_groups(conn: &mut Connection) -> Result<(Vec<Group>, bool)> {
 /// hashes were computed (already-computed hashes are persisted and reused next
 /// run).
 fn compute_missing(conn: &mut Connection, rows: &mut [Row], full: bool) -> Result<bool> {
-    let todo: Vec<(usize, String)> = rows
+    let mut todo: Vec<(usize, String)> = rows
         .iter()
         .enumerate()
         .filter(|(_, r)| if full { r.full.is_none() } else { r.partial.is_none() })
@@ -146,6 +146,12 @@ fn compute_missing(conn: &mut Connection, rows: &mut [Row], full: bool) -> Resul
     if todo.is_empty() {
         return Ok(false);
     }
+
+    // Read in path order so parallel workers touch neighbouring files. On a
+    // spinning disk this keeps the head in one region instead of thrashing
+    // between scattered files; on an SSD it costs nothing. Chunks then map to
+    // contiguous path ranges.
+    todo.sort_by(|a, b| a.1.cmp(&b.1));
 
     let pb = bar(
         todo.len() as u64,
