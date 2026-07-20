@@ -96,6 +96,9 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       quarantine location it went to, the batch id, and the restore command.
       Default-on; `--no-breadcrumbs` to skip; dry-run announces it. Supersedes a
       pre-move breadcrumb in the same folder.
+- [x] `restore --apply` removes the breadcrumb from each fully-restored folder,
+      but only when the file's content references the batch being restored — a
+      folder re-quarantined by a later batch keeps its newer record.
 - [x] `protect --test <path-or-glob>` — non-destructive blast-radius preview
       (folders + files matched) without adding to the list. Caught folders whose
       names carry an invisible Private Use Area char (U+F028) — exact match

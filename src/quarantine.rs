@@ -280,8 +280,16 @@ pub fn restore(explicit_db: Option<&Path>, batch: Option<String>, apply: bool) -
 
     let mut restored = 0usize;
     let mut skipped = 0usize;
+    // Per original folder: (files in this batch, files restored this run) — used
+    // to clean up the breadcrumb once a folder is fully restored.
+    let mut folder_stats: std::collections::HashMap<String, (usize, usize)> =
+        std::collections::HashMap::new();
+
     let tx = conn.transaction()?;
     for (id, orig, quar) in &rows {
+        let stat = folder_stats.entry(parent_dir(orig).to_string()).or_insert((0, 0));
+        stat.0 += 1;
+
         let orig_p = Path::new(orig);
         if orig_p.exists() {
             eprintln!("  ! skip {orig} — a file already exists there.");
@@ -295,6 +303,7 @@ pub fn restore(explicit_db: Option<&Path>, batch: Option<String>, apply: bool) -
                     params![id],
                 )?;
                 restored += 1;
+                folder_stats.get_mut(parent_dir(orig)).unwrap().1 += 1;
             }
             Err(e) => {
                 eprintln!("  ! failed to restore {orig}: {e:#}");
@@ -304,9 +313,27 @@ pub fn restore(explicit_db: Option<&Path>, batch: Option<String>, apply: bool) -
     }
     tx.commit()?;
 
+    // Remove the breadcrumb from each fully-restored folder — but only if it
+    // belongs to THIS batch (a folder re-quarantined later has a newer record).
+    let mut cleaned = 0usize;
+    for (folder, (total, ok)) in &folder_stats {
+        if *ok == 0 || ok != total {
+            continue;
+        }
+        let bc = Path::new(folder).join(crate::breadcrumbs::RECORD_FILENAME);
+        if let Ok(content) = std::fs::read_to_string(&bc) {
+            if content.contains(&format!("Batch: {batch}")) && std::fs::remove_file(&bc).is_ok() {
+                cleaned += 1;
+            }
+        }
+    }
+
     println!("Restored {restored} files from batch {batch}.");
     if skipped > 0 {
         println!("{skipped} files were skipped (see messages above).");
+    }
+    if cleaned > 0 {
+        println!("Removed {cleaned} stale breadcrumb record(s) from fully-restored folder(s).");
     }
     println!("Re-run `spegel scan <root>` to refresh the index.");
     Ok(())
