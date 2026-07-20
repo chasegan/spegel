@@ -1,5 +1,16 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
+
+/// Which copy of a duplicate group to keep (the rest are quarantined).
+#[derive(Copy, Clone, Debug, ValueEnum)]
+pub enum KeepRule {
+    /// Keep the copy whose folder path is shortest (most top-level/organized).
+    ShortestFolder,
+    /// Keep the copy with the fewest folder levels (shallowest).
+    Shallowest,
+    /// Keep the oldest copy by modification time.
+    Oldest,
+}
 
 /// spegel — find exact duplicate photos/videos and keep a safe backup mirror.
 #[derive(Parser)]
@@ -10,6 +21,11 @@ pub struct Cli {
     /// Overridable with the SPEGEL_DB environment variable.
     #[arg(long, global = true)]
     pub db: Option<PathBuf>,
+
+    /// Which copy of each duplicate to keep. Affects dupes, quarantine,
+    /// review and breadcrumbs.
+    #[arg(long, value_enum, global = true, default_value = "shortest-folder")]
+    pub keep: KeepRule,
 
     #[command(subcommand)]
     pub command: Command,

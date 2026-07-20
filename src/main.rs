@@ -22,6 +22,7 @@ use cli::{Cli, Command};
 fn main() -> Result<()> {
     let cli = Cli::parse();
     signal::install();
+    dupes::set_keep_rule(cli.keep);
 
     let db = cli.db.as_deref();
     match cli.command {

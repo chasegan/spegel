@@ -3,6 +3,13 @@
 `spegel` ("mirror" in Swedish) finds **exact** duplicate photos/videos in a huge
 library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
 
+## Keeper rule
+Default is **shortest folder path** wins (the most top-level / organized
+location) — dump folders like `..._Dump\DCIM\Camera` have long paths and lose.
+Ties → shortest full path → oldest mtime → lexicographic. Switch with
+`--keep shortest-folder|shallowest|oldest` (global flag). mtime-first proved
+unreliable because copying resets timestamps.
+
 ## Design principles
 - **Never destroy data by accident.** Dry-run by default; deletion is really a
   *reversible quarantine* (move, never `rm`). Keep the best copy of each group.

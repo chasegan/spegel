@@ -200,14 +200,52 @@ fn compute_missing(conn: &mut Connection, rows: &mut [Row], full: bool) -> Resul
     Ok(interrupted)
 }
 
-/// Pick which file in a group to keep: oldest mtime wins (most likely the
-/// original), then shortest path, then lexicographic order for determinism.
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Selected keeper policy (see `cli::KeepRule`), set once at startup.
+static KEEP_RULE: AtomicU8 = AtomicU8::new(0);
+
+/// Record which copy of each duplicate group to keep.
+pub fn set_keep_rule(rule: crate::cli::KeepRule) {
+    KEEP_RULE.store(rule as u8, Ordering::Relaxed);
+}
+
+/// Character length of a path's folder component (everything before the last
+/// separator) — a short folder path means a top-level, organized location.
+fn folder_len(path: &str) -> usize {
+    path.rfind(['/', '\\']).unwrap_or(0)
+}
+
+/// Number of directory levels in a path.
+fn depth(path: &str) -> usize {
+    path.bytes().filter(|&b| b == b'/' || b == b'\\').count()
+}
+
+/// Is `a` a better copy to keep than `b`, under the active policy? Every policy
+/// falls through to shortest full path then lexicographic order, so the result
+/// is always deterministic.
+fn better_keeper(a: &FileMeta, b: &FileMeta) -> bool {
+    match KEEP_RULE.load(Ordering::Relaxed) {
+        // Oldest
+        2 => (a.mtime, a.path.len(), &a.path) < (b.mtime, b.path.len(), &b.path),
+        // Shallowest (fewest folder levels)
+        1 => {
+            (depth(&a.path), a.path.len(), a.mtime, &a.path)
+                < (depth(&b.path), b.path.len(), b.mtime, &b.path)
+        }
+        // ShortestFolder (default): shortest folder path wins
+        _ => {
+            (folder_len(&a.path), a.path.len(), a.mtime, &a.path)
+                < (folder_len(&b.path), b.path.len(), b.mtime, &b.path)
+        }
+    }
+}
+
+/// Index of the copy to keep in a duplicate group (the rest are quarantined).
 pub fn keeper_index(files: &[FileMeta]) -> usize {
     let mut best = 0;
     for i in 1..files.len() {
-        let a = &files[best];
-        let b = &files[i];
-        if (b.mtime, b.path.len(), &b.path) < (a.mtime, a.path.len(), &a.path) {
+        if better_keeper(&files[i], &files[best]) {
             best = i;
         }
     }
