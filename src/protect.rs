@@ -209,9 +209,30 @@ pub fn manage(
     list: bool,
     add: Option<&Path>,
     remove: Option<&Path>,
+    test: Option<String>,
 ) -> Result<()> {
     let _ = list; // always shows the list (with match counts) below
     let db_path = resolve::discover(explicit_db)?;
+
+    // Non-destructive preview: resolve exactly as `--add` would, then report the
+    // blast radius without touching the list.
+    if let Some(t) = test {
+        let resolved = resolve_folder(Path::new(&t));
+        let conn = db::open(&db_path)?;
+        let counts = folder_counts(&conn)?;
+        let (folders, files) = entry_stats(&resolved, &counts);
+        let kind = if is_glob(&resolved) { "glob" } else { "path" };
+        println!("Test [{kind}]  {resolved}");
+        println!("  matches {} folder(s), {} file(s)", commas(folders), commas(files));
+        if files == 0 {
+            println!("  ⚠ nothing matched — check the path is exactly as indexed (spaces, case,");
+            println!("    trailing characters) or that the folder exists. Not added.");
+        } else {
+            println!("  ✓ looks good. Add it with:  spegel protect --add \"{t}\"");
+        }
+        return Ok(());
+    }
+
     let mut entries = load(&db_path);
 
     if let Some(a) = add {

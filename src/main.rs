@@ -42,9 +42,12 @@ fn main() -> Result<()> {
             name,
             filename,
         } => breadcrumbs::run(db, apply, min, name, filename),
-        Command::Protect { list, add, remove } => {
-            protect::manage(db, list, add.as_deref(), remove.as_deref())
-        }
+        Command::Protect {
+            list,
+            add,
+            remove,
+            test,
+        } => protect::manage(db, list, add.as_deref(), remove.as_deref(), test),
         Command::Reset { hashes, all, yes } => reset::run(db, hashes, all, yes),
         Command::Restore { batch, apply } => quarantine::restore(db, batch, apply),
         Command::Sync {

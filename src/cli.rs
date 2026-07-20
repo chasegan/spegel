@@ -132,6 +132,10 @@ pub enum Command {
         /// Remove a folder from the protected list.
         #[arg(long, value_name = "PATH")]
         remove: Option<PathBuf>,
+        /// Preview how many folders/files a path or glob would protect, WITHOUT
+        /// adding it to the list. Good for sanity-checking a path first.
+        #[arg(long, value_name = "PATH_OR_GLOB")]
+        test: Option<String>,
     },
 
     /// Reset the index. Pick a scope; nothing happens without one.
