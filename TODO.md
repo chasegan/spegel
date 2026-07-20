@@ -80,6 +80,11 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       to find curated folders among dumps), and `--csv` (timestamped
       `.spegel/candidates-*.csv` with files_lost, leaf, folder, % duplicated,
       reclaim, and kept_copies_in — for scanning in a spreadsheet).
+- [x] Glob patterns in the protected list (backward-compatible with exact
+      paths): a line with `* ? [` is a glob (`**/best`, `**/*favourite*`),
+      matched against a folder or any ancestor (case-insensitive; `*` doesn't
+      cross `/`, `**` does). `protect --list/--add` show a match-count preview
+      (folders + files) so you see the blast radius before quarantining.
 
 ### Next
 - [ ] Tests: temp-dir fixtures for the funnel, quarantine round-trip, restore,

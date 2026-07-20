@@ -3,15 +3,19 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use crate::db;
 use crate::dupes::{self, FileMeta};
 use crate::resolve;
 
 const HEADER: &str = "\
-# spegel protected folders — files under these folders are NEVER quarantined.
-# One absolute folder path per line. Lines starting with # are ignored.
-# Edit by hand or add entries via `spegel review` / `spegel protect --add`.
+# spegel protected list — files under these folders are NEVER quarantined.
+# One entry per line, either:
+#   * an absolute folder path,  e.g.  D:\\_our_photos\\2022_09_photos to save
+#   * a glob pattern,           e.g.  **/best   or   **/*favourite*
+# Lines starting with # are ignored. Manage with `spegel review` or
+# `spegel protect --add|--remove|--list`.
 ";
 
 /// Path to the protected-list file, alongside the index (`.spegel/protected.txt`).
@@ -57,47 +61,45 @@ pub fn save(db_path: &Path, entries: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Canonical form for comparison: unify separators (so `/` and `\` are
-/// equivalent) and, on Windows, ignore case — matching its filesystems.
+/// Separators unified to `/` so `\` and `/` are equivalent.
+fn unify(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
+/// Comparison form: unified separators and, on Windows, lower case.
 fn canon(s: &str) -> String {
-    let unified = s.replace('\\', "/");
+    let u = unify(s);
     if cfg!(windows) {
-        unified.to_lowercase()
+        u.to_lowercase()
     } else {
-        unified
+        u
     }
 }
 
 /// Resolve a user-supplied folder to the same form the index stores, so hand
-/// entries (relative, forward slashes, trailing slash) still match. Falls back
-/// to the given path if it can't be canonicalised (e.g. already deleted).
+/// entries (relative, forward slashes, trailing slash) still match. Glob
+/// patterns can't be canonicalised, so they pass through unchanged. Falls back
+/// to the given text if canonicalisation fails.
 fn resolve_folder(p: &Path) -> String {
+    let raw = p.to_string_lossy();
+    if is_glob(&raw) {
+        return normalize(&raw);
+    }
     let s = match dunce::canonicalize(p) {
         Ok(c) => c.to_string_lossy().into_owned(),
-        Err(_) => p.to_string_lossy().into_owned(),
+        Err(_) => raw.into_owned(),
     };
     normalize(&s)
 }
 
-/// Whether one canonical folder equals another.
+/// Whether one entry equals another (ignoring case/separators).
 fn eq_folder(a: &str, b: &str) -> bool {
     canon(a) == canon(b)
 }
 
-/// Case/separator-insensitive check that `path` lives under `folder`.
-fn same_prefix(path: &str, folder: &str) -> bool {
-    let p = canon(path);
-    let f = canon(folder);
-    if !p.starts_with(&f) {
-        return false;
-    }
-    // Require a separator boundary so `/a/foo` doesn't match folder `/a/fo`.
-    matches!(p.as_bytes().get(f.len()), Some(b'/'))
-}
-
-/// Whether a file path lives inside any protected folder.
-pub fn is_protected(path: &str, protected: &[String]) -> bool {
-    protected.iter().any(|folder| same_prefix(path, folder))
+/// An entry is a glob pattern (rather than a literal path) if it has wildcards.
+fn is_glob(s: &str) -> bool {
+    s.contains(['*', '?', '['])
 }
 
 /// Directory component of a path (everything before the last separator).
@@ -108,6 +110,99 @@ fn parent_of(path: &str) -> &str {
     }
 }
 
+/// Cumulative folder prefixes of a unified path: "d:/a/b" -> d:, d:/a, d:/a/b.
+fn ancestors(unified: &str) -> Vec<&str> {
+    let mut v = Vec::new();
+    for (i, b) in unified.bytes().enumerate() {
+        if b == b'/' && i > 0 {
+            v.push(&unified[..i]);
+        }
+    }
+    if !unified.is_empty() {
+        v.push(unified);
+    }
+    v
+}
+
+/// Compiled protected list: literal folder prefixes plus glob patterns. A file
+/// is protected if its folder — or any ancestor — is a listed path or matches a
+/// glob. Globs match case-insensitively; `*` does not cross `/`, `**` does.
+pub struct Matcher {
+    exact: Vec<String>, // canon form
+    globs: GlobSet,
+    has_glob: bool,
+    entries: usize,
+}
+
+impl Matcher {
+    pub fn build(entries: &[String]) -> Matcher {
+        let mut exact = Vec::new();
+        let mut gb = GlobSetBuilder::new();
+        let mut has_glob = false;
+        for e in entries {
+            if is_glob(e) {
+                match GlobBuilder::new(&unify(e))
+                    .case_insensitive(true)
+                    .literal_separator(true)
+                    .build()
+                {
+                    Ok(g) => {
+                        gb.add(g);
+                        has_glob = true;
+                    }
+                    Err(err) => eprintln!("spegel: skipping bad pattern '{e}': {err}"),
+                }
+            } else {
+                exact.push(canon(&normalize(e)));
+            }
+        }
+        let globs = gb.build().unwrap_or_else(|_| GlobSet::empty());
+        Matcher {
+            exact,
+            globs,
+            has_glob,
+            entries: entries.len(),
+        }
+    }
+
+    pub fn entries(&self) -> usize {
+        self.entries
+    }
+
+    /// Is a folder protected — itself, or via a protected ancestor?
+    fn dir_protected(&self, dir: &str) -> bool {
+        let c = canon(dir);
+        for p in &self.exact {
+            if c == *p || c.starts_with(&format!("{p}/")) {
+                return true;
+            }
+        }
+        if self.has_glob {
+            let u = unify(dir);
+            if ancestors(&u).iter().any(|a| self.globs.is_match(a)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Is a file protected? (Its containing folder is protected.)
+    pub fn is_protected(&self, path: &str) -> bool {
+        self.dir_protected(parent_of(path))
+    }
+
+    /// Same, but memoised per folder — most files share a folder.
+    pub fn is_protected_cached(&self, path: &str, cache: &mut HashMap<String, bool>) -> bool {
+        let dir = parent_of(path);
+        if let Some(v) = cache.get(dir) {
+            return *v;
+        }
+        let v = self.dir_protected(dir);
+        cache.insert(dir.to_string(), v);
+        v
+    }
+}
+
 /// Non-interactive management: `--list` / `--add` / `--remove`.
 pub fn manage(
     explicit_db: Option<&Path>,
@@ -115,42 +210,77 @@ pub fn manage(
     add: Option<&Path>,
     remove: Option<&Path>,
 ) -> Result<()> {
+    let _ = list; // always shows the list (with match counts) below
     let db_path = resolve::discover(explicit_db)?;
     let mut entries = load(&db_path);
 
     if let Some(a) = add {
         let norm = resolve_folder(a);
         if entries.iter().any(|e| eq_folder(e, &norm)) {
-            println!("Already protected: {norm}");
+            println!("Already listed: {norm}");
         } else {
             entries.push(norm.clone());
             save(&db_path, &entries)?;
-            println!("Protected: {norm}");
+            println!("Added: {norm}");
         }
     }
     if let Some(r) = remove {
         let norm = resolve_folder(r);
         let before = entries.len();
         entries.retain(|e| !eq_folder(e, &norm));
-        save(&db_path, &entries)?;
         if entries.len() < before {
-            println!("Unprotected: {norm}");
+            save(&db_path, &entries)?;
+            println!("Removed: {norm}");
         } else {
             println!("Not in the list: {norm}");
         }
     }
-    if list || (add.is_none() && remove.is_none()) {
-        if entries.is_empty() {
-            println!("No protected folders. Add some with `spegel review` or `spegel protect --add <path>`.");
-        } else {
-            println!("Protected folders ({}):", entries.len());
-            for e in &entries {
-                println!("  {e}");
-            }
-            println!("\nEdit directly: {}", file_path(&db_path).display());
+
+    if entries.is_empty() {
+        println!("No protected entries. Add with `spegel review` or `spegel protect --add <path-or-glob>`.");
+        return Ok(());
+    }
+
+    // Show each entry with how many folders/files it currently matches.
+    let conn = db::open(&db_path)?;
+    let counts = folder_counts(&conn)?;
+    println!("Protected entries ({}):", entries.len());
+    for e in &entries {
+        let (folders, files) = entry_stats(e, &counts);
+        let kind = if is_glob(e) { "glob" } else { "path" };
+        println!("  [{kind}] {e}");
+        println!("         matches {} folder(s), {} file(s)", commas(folders), commas(files));
+    }
+    println!("\nEdit directly: {}", file_path(&db_path).display());
+    Ok(())
+}
+
+/// Every folder that directly contains files, with its direct file count.
+fn folder_counts(conn: &rusqlite::Connection) -> Result<HashMap<String, usize>> {
+    let mut stmt = conn.prepare("SELECT path FROM files")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut m: HashMap<String, usize> = HashMap::new();
+    for p in rows {
+        let p = p?;
+        *m.entry(parent_of(&p).to_string()).or_insert(0) += 1;
+    }
+    Ok(m)
+}
+
+/// (folders matched directly, files protected) for a single entry — the blast
+/// radius preview.
+fn entry_stats(entry: &str, folders: &HashMap<String, usize>) -> (usize, usize) {
+    let e = entry.to_string();
+    let m = Matcher::build(std::slice::from_ref(&e));
+    let mut nfolders = 0;
+    let mut nfiles = 0;
+    for (dir, cnt) in folders {
+        if m.dir_protected(dir) {
+            nfolders += 1;
+            nfiles += cnt;
         }
     }
-    Ok(())
+    (nfolders, nfiles)
 }
 
 /// Per-folder summary of what quarantine would remove from it.
@@ -184,6 +314,7 @@ pub fn review(
     }
 
     let mut protected = load(&db_path);
+    let matcher = Matcher::build(&protected);
 
     // Aggregate the would-be quarantine victims by their folder, skipping any
     // already protected.
@@ -192,7 +323,7 @@ pub fn review(
         let keep = dupes::keeper_index(&g.files);
         let keeper_folder = parent_of(&g.files[keep].path).to_string();
         for (i, f) in g.files.iter().enumerate() {
-            if i == keep || is_protected(&f.path, &protected) {
+            if i == keep || matcher.is_protected(&f.path) {
                 continue;
             }
             let folder = parent_of(&f.path).to_string();

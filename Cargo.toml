@@ -21,6 +21,7 @@ serde_json = "1"
 dunce = "1"
 ctrlc = "3"
 filetime = "0.2"
+globset = "0.4"
 
 [profile.release]
 opt-level = 3

@@ -56,7 +56,8 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
     });
 
     // Files inside protected folders (e.g. "favourites") are never quarantined.
-    let protected = crate::protect::load(&db_path);
+    let matcher = crate::protect::Matcher::build(&crate::protect::load(&db_path));
+    let mut pcache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let mut spared = 0usize;
 
     let mut victims: Vec<(dupes::FileMeta, PathBuf)> = Vec::new();
@@ -66,7 +67,7 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
             if i == keep {
                 continue;
             }
-            if crate::protect::is_protected(&f.path, &protected) {
+            if matcher.is_protected_cached(&f.path, &mut pcache) {
                 spared += 1;
                 continue;
             }
@@ -89,7 +90,7 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
             human_bytes(reclaim as u64),
         );
         if spared > 0 {
-            println!("{spared} duplicate(s) spared by {} protected folder(s).", protected.len());
+            println!("{spared} duplicate(s) spared by {} protected entr(y/ies).", matcher.entries());
         }
         return Ok(());
     }
@@ -113,7 +114,7 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
                 if i == keep {
                     continue;
                 }
-                if crate::protect::is_protected(&f.path, &protected) {
+                if matcher.is_protected_cached(&f.path, &mut pcache) {
                     continue;
                 }
                 let dst = mirror_path(&qroot, Path::new(&f.path));
@@ -150,7 +151,7 @@ pub fn run(explicit_db: Option<&Path>, dir: Option<PathBuf>, apply: bool, jobs: 
         human_bytes(reclaim as u64),
     );
     if spared > 0 {
-        println!("Spared {spared} duplicate(s) inside {} protected folder(s).", protected.len());
+        println!("Spared {spared} duplicate(s) via {} protected entr(y/ies).", matcher.entries());
     }
     if copied_across > 0 {
         println!("({copied_across} were copied across volumes — slower than same-drive moves.)");
