@@ -42,6 +42,12 @@ library and keeps a **safe backup mirror**. Cross-platform (Windows + macOS).
       re-scan) or `--all` (delete the index). `--all` refuses when files are
       quarantined-but-not-restored (would orphan the restore map) unless
       `--yes`; even then the quarantined files themselves are left on disk.
+- [x] `plan` command — estimate the hashing workload from metadata only (no
+      file reads): candidates sharing a size, largest same-size clusters, how
+      much still needs sample/full hashing, rough time estimate (`--mbps`).
+      Answers "how many files need hashing?" before a long run.
+- [x] Sample hash now reads head + middle + tail (was head + tail), so
+      uncompressed same-size, same-header images separate without a full read.
 
 ### Next
 - [ ] `sync <source> <dest>` — additive, hash-verified backup mirror.

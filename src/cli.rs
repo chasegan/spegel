@@ -62,6 +62,17 @@ pub enum Command {
     /// after a restart — a durable view of how far along a long job is.
     Status,
 
+    /// Estimate the hashing workload without reading any file contents.
+    ///
+    /// Reads only the index, so it's instant. Shows how many files share a
+    /// size, the largest same-size clusters, how much still needs hashing, and
+    /// a rough time estimate — a dry run before committing to a long `dupes`.
+    Plan {
+        /// Assumed sustained read speed (MB/s) for the rough time estimate.
+        #[arg(long, default_value_t = 100)]
+        mbps: u64,
+    },
+
     /// Reset the index. Pick a scope; nothing happens without one.
     ///
     /// For ordinary staleness (moved/added/deleted files) you usually don't
