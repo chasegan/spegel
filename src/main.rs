@@ -25,6 +25,21 @@ fn main() -> Result<()> {
     dupes::set_keep_rule(cli.keep);
 
     let db = cli.db.as_deref();
+
+    // Commands that pick keepers need the protected + dump-word lists. If the
+    // index can't be found, skip silently; the command reports the error itself.
+    if matches!(
+        cli.command,
+        Command::Dupes { .. }
+            | Command::Quarantine { .. }
+            | Command::Breadcrumbs { .. }
+            | Command::Review { .. }
+    ) {
+        if let Ok(p) = resolve::discover(db) {
+            dupes::init_keeper_prefs(&p);
+        }
+    }
+
     match cli.command {
         Command::Scan { root, jobs } => scan::run(db, &root, jobs),
         Command::Dupes { json, jobs } => dupes::run(db, jobs, json),

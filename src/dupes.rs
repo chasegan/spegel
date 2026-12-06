@@ -200,7 +200,9 @@ fn compute_missing(conn: &mut Connection, rows: &mut [Row], full: bool) -> Resul
     Ok(interrupted)
 }
 
+use std::collections::HashMap as StdHashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// Selected keeper policy (see `cli::KeepRule`), set once at startup.
 static KEEP_RULE: AtomicU8 = AtomicU8::new(0);
@@ -208,6 +210,118 @@ static KEEP_RULE: AtomicU8 = AtomicU8::new(0);
 /// Record which copy of each duplicate group to keep.
 pub fn set_keep_rule(rule: crate::cli::KeepRule) {
     KEEP_RULE.store(rule as u8, Ordering::Relaxed);
+}
+
+/// Default words that mark a folder as an unsorted device/card dump. A copy
+/// inside such a folder never beats a copy outside one. Overridable via
+/// `.spegel/dumpwords.txt` (one word per line, case-insensitive substring).
+pub const DEFAULT_DUMP_WORDS: &[&str] = &[
+    "dump",
+    "sdcard",
+    "sd_card",
+    "sd card",
+    "dcim",
+    "phone",
+    "ipad",
+    "image sync",
+    "camera roll",
+    "to_sort",
+    "to sort",
+];
+
+const DUMP_WORDS_HEADER: &str = "\
+# spegel dump words — a folder whose path contains any of these words
+# (case-insensitive) is treated as an unsorted device/card dump. When a
+# duplicate exists both inside and outside such a folder, the copy OUTSIDE is
+# kept and the dump copy is quarantined, regardless of path length.
+# One word per line. Lines starting with # are ignored.
+";
+
+/// Library-level knowledge that shapes keeper selection: the protected list
+/// (protected copies always win) and the dump-word list (dump copies always
+/// lose). Loaded once per run via `init_keeper_prefs`.
+struct KeeperPrefs {
+    matcher: crate::protect::Matcher,
+    dump_words: Vec<String>,
+    /// Library root as a lowercase string, stripped from paths before the
+    /// dump-word test so words in the root itself don't count.
+    root_lower: String,
+    cache: Mutex<StdHashMap<String, (u8, u8)>>,
+}
+
+static PREFS: OnceLock<KeeperPrefs> = OnceLock::new();
+
+/// Path of the dump-word list, alongside the index.
+pub fn dump_words_path(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("dumpwords.txt")
+}
+
+/// Load the dump-word list, writing the defaults to disk on first use so the
+/// user can see and edit them.
+pub fn load_dump_words(db_path: &Path) -> Vec<String> {
+    let p = dump_words_path(db_path);
+    match std::fs::read_to_string(&p) {
+        Ok(content) => content
+            .lines()
+            .map(|l| l.trim().to_lowercase())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect(),
+        Err(_) => {
+            let mut body = String::from(DUMP_WORDS_HEADER);
+            for w in DEFAULT_DUMP_WORDS {
+                body.push_str(w);
+                body.push('\n');
+            }
+            let _ = std::fs::write(&p, body);
+            DEFAULT_DUMP_WORDS.iter().map(|w| w.to_string()).collect()
+        }
+    }
+}
+
+/// Load the protected and dump-word lists for keeper selection. Safe to call
+/// once per process; later calls are ignored. Commands that never pick keepers
+/// (scan, sync, status...) needn't call it.
+pub fn init_keeper_prefs(db_path: &Path) {
+    let matcher = crate::protect::Matcher::build(&crate::protect::load(db_path));
+    let dump_words = load_dump_words(db_path);
+    let root_lower = db_path
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let _ = PREFS.set(KeeperPrefs {
+        matcher,
+        dump_words,
+        root_lower,
+        cache: Mutex::new(StdHashMap::new()),
+    });
+}
+
+/// Keeper class of a path, lower sorts first: (0 if protected else 1,
+/// 1 if inside a dump-like folder else 0). Memoised per folder.
+fn keeper_class(path: &str) -> (u8, u8) {
+    let Some(prefs) = PREFS.get() else {
+        return (1, 0);
+    };
+    let dir = &path[..folder_len(path)];
+    if let Some(v) = prefs.cache.lock().ok().and_then(|c| c.get(dir).copied()) {
+        return v;
+    }
+    let protected = prefs.matcher.is_protected(path);
+    let mut rel = dir.to_lowercase();
+    if !prefs.root_lower.is_empty() && rel.starts_with(&prefs.root_lower) {
+        rel = rel[prefs.root_lower.len()..].to_string();
+    }
+    let dumpy = prefs.dump_words.iter().any(|w| rel.contains(w.as_str()));
+    let v = (if protected { 0 } else { 1 }, if dumpy { 1 } else { 0 });
+    if let Ok(mut c) = prefs.cache.lock() {
+        c.insert(dir.to_string(), v);
+    }
+    v
 }
 
 /// Character length of a path's folder component (everything before the last
@@ -221,10 +335,15 @@ fn depth(path: &str) -> usize {
     path.bytes().filter(|&b| b == b'/' || b == b'\\').count()
 }
 
-/// Is `a` a better copy to keep than `b`, under the active policy? Every policy
-/// falls through to shortest full path then lexicographic order, so the result
-/// is always deterministic.
-fn better_keeper(a: &FileMeta, b: &FileMeta) -> bool {
+/// Is `a` a better copy to keep than `b`, under the active policy? A protected
+/// copy always beats an unprotected one, and a copy outside a dump-like folder
+/// always beats one inside; only then does the `--keep` policy decide. Every
+/// policy falls through to shortest full path then lexicographic order, so the
+/// result is always deterministic.
+fn better_keeper(ca: (u8, u8), a: &FileMeta, cb: (u8, u8), b: &FileMeta) -> bool {
+    if ca != cb {
+        return ca < cb;
+    }
     match KEEP_RULE.load(Ordering::Relaxed) {
         // Oldest
         2 => (a.mtime, a.path.len(), &a.path) < (b.mtime, b.path.len(), &b.path),
@@ -244,9 +363,12 @@ fn better_keeper(a: &FileMeta, b: &FileMeta) -> bool {
 /// Index of the copy to keep in a duplicate group (the rest are quarantined).
 pub fn keeper_index(files: &[FileMeta]) -> usize {
     let mut best = 0;
+    let mut best_class = keeper_class(&files[0].path);
     for i in 1..files.len() {
-        if better_keeper(&files[i], &files[best]) {
+        let ci = keeper_class(&files[i].path);
+        if better_keeper(ci, &files[i], best_class, &files[best]) {
             best = i;
+            best_class = ci;
         }
     }
     best
