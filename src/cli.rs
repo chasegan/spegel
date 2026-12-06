@@ -192,6 +192,22 @@ pub enum Command {
         apply: bool,
     },
 
+    /// Permanently delete quarantined files to reclaim their space.
+    ///
+    /// This is the one irreversible step in spegel: after a purge, `restore`
+    /// can no longer undo that batch. Before deleting anything it re-checks
+    /// that every file still has a surviving copy with the same content hash
+    /// in the index; files without one are left in quarantine and reported.
+    /// Dry-run unless --yes.
+    Purge {
+        /// Purge a specific batch id. Defaults to ALL un-restored batches.
+        #[arg(long)]
+        batch: Option<String>,
+        /// Actually delete the files.
+        #[arg(long)]
+        yes: bool,
+    },
+
     /// Mirror files to a backup drive. Additive: copies new/changed files and
     /// NEVER deletes anything on the destination (wiping the source can't wipe
     /// the backup). Dry-run unless --apply.

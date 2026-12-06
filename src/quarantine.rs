@@ -392,3 +392,145 @@ pub fn restore(explicit_db: Option<&Path>, batch: Option<String>, apply: bool) -
     println!("Re-run `spegel scan <root>` to refresh the index.");
     Ok(())
 }
+
+/// `quarantine.restored` values: 0 = still in quarantine, 1 = restored to its
+/// original location, 2 = purged (deleted for good).
+const PURGED: i64 = 2;
+
+/// Permanently delete quarantined files. Refuses to delete any file whose
+/// content hash no longer has a surviving copy in the index, so a purge can
+/// never remove the last copy of anything. Dry-run unless `yes`.
+pub fn purge(explicit_db: Option<&Path>, batch: Option<String>, yes: bool) -> Result<()> {
+    let db_path = crate::resolve::discover(explicit_db)?;
+    let mut conn = db::open(&db_path)?;
+
+    // Rows to consider, each tagged with whether a same-hash survivor exists.
+    let sql = format!(
+        "SELECT q.id, q.batch, q.quarantine_path, q.size, \
+                EXISTS(SELECT 1 FROM files f WHERE f.full_hash = q.full_hash) \
+         FROM quarantine q WHERE q.restored = 0{}",
+        if batch.is_some() { " AND q.batch = ?1" } else { "" }
+    );
+    let rows: Vec<(i64, String, String, i64, bool)> = {
+        let mut stmt = conn.prepare(&sql)?;
+        let map = |r: &rusqlite::Row| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3).unwrap_or(0), r.get(4)?))
+        };
+        let it = match &batch {
+            Some(b) => stmt.query_map(params![b], map)?,
+            None => stmt.query_map([], map)?,
+        };
+        it.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+
+    if rows.is_empty() {
+        println!("Nothing to purge.");
+        return Ok(());
+    }
+
+    let (safe, unsafe_rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.4);
+    let bytes: i64 = safe.iter().map(|r| r.3).sum();
+    let mut batches: Vec<&str> = safe.iter().map(|r| r.1.as_str()).collect();
+    batches.sort();
+    batches.dedup();
+
+    println!(
+        "{} files ({}) in {} batch(es) have a surviving same-hash copy and can be purged.",
+        safe.len(),
+        human_bytes(bytes as u64),
+        batches.len()
+    );
+    for b in &batches {
+        let (n, s) = safe
+            .iter()
+            .filter(|r| r.1 == *b)
+            .fold((0usize, 0i64), |(n, s), r| (n + 1, s + r.3));
+        println!("  {b}: {n} files, {}", human_bytes(s as u64));
+    }
+    if !unsafe_rows.is_empty() {
+        println!(
+            "\n! {} file(s) have NO surviving copy in the index and will be LEFT in quarantine:",
+            unsafe_rows.len()
+        );
+        for r in unsafe_rows.iter().take(10) {
+            println!("    {}", r.2);
+        }
+        if unsafe_rows.len() > 10 {
+            println!("    ... and {} more", unsafe_rows.len() - 10);
+        }
+        println!("  (Re-run `spegel scan` + `spegel dupes` if the index is stale, or `restore` them.)");
+    }
+
+    if !yes {
+        println!("\nDRY RUN — nothing deleted. This cannot be undone; pass --yes to delete.");
+        return Ok(());
+    }
+
+    let pb = crate::util::bar(safe.len() as u64, "Purging");
+    let mut deleted = 0usize;
+    let mut freed: i64 = 0;
+    let mut failed = 0usize;
+    let mut already_gone = 0usize;
+    let mut dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+    let tx = conn.transaction()?;
+    for (id, _b, qpath, size, _) in &safe {
+        pb.inc(1);
+        let p = Path::new(qpath);
+        match fs::remove_file(p) {
+            Ok(()) => {
+                deleted += 1;
+                freed += size;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Already gone (deleted by hand?) — record it as purged anyway.
+                already_gone += 1;
+            }
+            Err(e) => {
+                eprintln!("  ! failed to delete {qpath}: {e}");
+                failed += 1;
+                continue;
+            }
+        }
+        if let Some(d) = p.parent() {
+            dirs.insert(d.to_path_buf());
+        }
+        tx.execute(
+            "UPDATE quarantine SET restored = ?1 WHERE id = ?2",
+            params![PURGED, id],
+        )?;
+    }
+    tx.commit()?;
+    pb.finish_and_clear();
+
+    // Sweep away folders the purge emptied, walking up but never removing the
+    // quarantine root itself. `remove_dir` only succeeds on empty folders.
+    let mut removed_dirs = 0usize;
+    let mut sorted: Vec<PathBuf> = dirs.into_iter().collect();
+    sorted.sort_by(|a, b| b.as_os_str().len().cmp(&a.as_os_str().len()));
+    for d in sorted {
+        let mut cur = Some(d.as_path());
+        while let Some(c) = cur {
+            if c.file_name().and_then(|n| n.to_str()) == Some("quarantine") {
+                break;
+            }
+            if fs::remove_dir(c).is_err() {
+                break;
+            }
+            removed_dirs += 1;
+            cur = c.parent();
+        }
+    }
+
+    println!(
+        "Purged {deleted} files ({} freed). {removed_dirs} empty folder(s) removed.",
+        human_bytes(freed as u64)
+    );
+    if already_gone > 0 {
+        println!("{already_gone} file(s) were already missing and have been marked purged.");
+    }
+    if failed > 0 {
+        println!("{failed} file(s) could not be deleted (see errors above); they remain restorable.");
+    }
+    Ok(())
+}

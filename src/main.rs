@@ -72,6 +72,7 @@ fn main() -> Result<()> {
         } => protect::manage(db, list, add.as_deref(), remove.as_deref(), test),
         Command::Reset { hashes, all, yes } => reset::run(db, hashes, all, yes),
         Command::Restore { batch, apply } => quarantine::restore(db, batch, apply),
+        Command::Purge { batch, yes } => quarantine::purge(db, batch, yes),
         Command::Sync {
             source,
             dest,
