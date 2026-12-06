@@ -246,7 +246,7 @@ struct KeeperPrefs {
     /// Library root as a lowercase string, stripped from paths before the
     /// dump-word test so words in the root itself don't count.
     root_lower: String,
-    cache: Mutex<StdHashMap<String, (u8, u8)>>,
+    cache: Mutex<StdHashMap<String, KeeperClass>>,
 }
 
 static PREFS: OnceLock<KeeperPrefs> = OnceLock::new();
@@ -301,11 +301,71 @@ pub fn init_keeper_prefs(db_path: &Path) {
     });
 }
 
-/// Keeper class of a path, lower sorts first: (0 if protected else 1,
-/// 1 if inside a dump-like folder else 0). Memoised per folder.
-fn keeper_class(path: &str) -> (u8, u8) {
+/// What we know about the folder a copy lives in, used before the `--keep`
+/// policy. Lower is better on the first two fields; `album_date` is compared
+/// only when both copies have one (earlier wins).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct KeeperClass {
+    /// 0 if inside a protected folder, else 1.
+    unprotected: u8,
+    /// 1 if inside a dump-like folder, else 0.
+    dumpy: u8,
+    /// Date parsed from the top-level album folder name (YYYY_MM_DD, YYYY_MM
+    /// or YYYY, with `_`, `-` or space separators), as YYYYMMDD with missing
+    /// parts zeroed. The first dated folder a photo landed in is its album;
+    /// later dated folders holding the same file are uncleared cards.
+    album_date: Option<u32>,
+}
+
+const NEUTRAL_CLASS: KeeperClass = KeeperClass {
+    unprotected: 1,
+    dumpy: 0,
+    album_date: None,
+};
+
+/// Parse a leading date from a folder name. Accepts `2019_05_05_...`,
+/// `2016_11_Mahia`, `2019_Fujifilm`, `2025-02-09-sailing`; rejects anything
+/// that isn't a plausible calendar date, so `04_party` or `100SEALF` get None.
+fn leading_date(name: &str) -> Option<u32> {
+    let b = name.as_bytes();
+    let num = |from: usize, len: usize| -> Option<u32> {
+        if from + len > b.len() || !b[from..from + len].iter().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        // The run of digits must end exactly here (so 20160101 isn't read as 2016).
+        if b.get(from + len).is_some_and(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        name[from..from + len].parse().ok()
+    };
+    let sep = |i: usize| matches!(b.get(i), Some(b'_') | Some(b'-') | Some(b' '));
+    let year = num(0, 4)?;
+    if !(1900..=2100).contains(&year) {
+        return None;
+    }
+    let mut month = 0;
+    let mut day = 0;
+    if sep(4) {
+        if let Some(m) = num(5, 2) {
+            if (1..=12).contains(&m) {
+                month = m;
+                if sep(7) {
+                    if let Some(d) = num(8, 2) {
+                        if (1..=31).contains(&d) {
+                            day = d;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(year * 10000 + month * 100 + day)
+}
+
+/// Keeper class of a path, memoised per folder.
+fn keeper_class(path: &str) -> KeeperClass {
     let Some(prefs) = PREFS.get() else {
-        return (1, 0);
+        return NEUTRAL_CLASS;
     };
     let dir = &path[..folder_len(path)];
     if let Some(v) = prefs.cache.lock().ok().and_then(|c| c.get(dir).copied()) {
@@ -317,7 +377,16 @@ fn keeper_class(path: &str) -> (u8, u8) {
         rel = rel[prefs.root_lower.len()..].to_string();
     }
     let dumpy = prefs.dump_words.iter().any(|w| rel.contains(w.as_str()));
-    let v = (if protected { 0 } else { 1 }, if dumpy { 1 } else { 0 });
+    let top = rel
+        .trim_start_matches(['/', '\\'])
+        .split(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    let v = KeeperClass {
+        unprotected: if protected { 0 } else { 1 },
+        dumpy: if dumpy { 1 } else { 0 },
+        album_date: leading_date(top),
+    };
     if let Ok(mut c) = prefs.cache.lock() {
         c.insert(dir.to_string(), v);
     }
@@ -336,13 +405,22 @@ fn depth(path: &str) -> usize {
 }
 
 /// Is `a` a better copy to keep than `b`, under the active policy? A protected
-/// copy always beats an unprotected one, and a copy outside a dump-like folder
-/// always beats one inside; only then does the `--keep` policy decide. Every
+/// copy always beats an unprotected one, a copy outside a dump-like folder
+/// always beats one inside, and between two dated album folders the earlier
+/// date wins; only then does the `--keep` policy decide. Every
 /// policy falls through to shortest full path then lexicographic order, so the
 /// result is always deterministic.
-fn better_keeper(ca: (u8, u8), a: &FileMeta, cb: (u8, u8), b: &FileMeta) -> bool {
-    if ca != cb {
-        return ca < cb;
+fn better_keeper(ca: KeeperClass, a: &FileMeta, cb: KeeperClass, b: &FileMeta) -> bool {
+    if ca.unprotected != cb.unprotected {
+        return ca.unprotected < cb.unprotected;
+    }
+    if ca.dumpy != cb.dumpy {
+        return ca.dumpy < cb.dumpy;
+    }
+    if let (Some(da), Some(db)) = (ca.album_date, cb.album_date) {
+        if da != db {
+            return da < db;
+        }
     }
     match KEEP_RULE.load(Ordering::Relaxed) {
         // Oldest
