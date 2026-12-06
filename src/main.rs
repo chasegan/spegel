@@ -33,7 +33,8 @@ fn main() -> Result<()> {
             dir,
             jobs,
             no_breadcrumbs,
-        } => quarantine::run(db, dir, apply, jobs, no_breadcrumbs),
+            under,
+        } => quarantine::run(db, dir, apply, jobs, no_breadcrumbs, under),
         Command::Status => status::run(db),
         Command::Plan { mbps } => plan::run(db, mbps),
         Command::Review {

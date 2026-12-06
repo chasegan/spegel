@@ -43,6 +43,35 @@ fn file_name(path: &str) -> String {
     }
 }
 
+/// One duplicate copy selected for quarantine.
+struct Victim {
+    meta: dupes::FileMeta,
+    dst: PathBuf,
+    master_path: String,
+    full_hash: String,
+}
+
+/// Canonicalize `--under` scopes into path prefixes (with a trailing separator)
+/// so "under" means "inside this folder", never "shares a name prefix".
+fn scope_prefixes(under: &[PathBuf]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(under.len());
+    for u in under {
+        let abs = dunce::canonicalize(u)
+            .with_context(|| format!("resolving --under {}", u.display()))?;
+        let mut s = abs.to_string_lossy().into_owned();
+        if !s.ends_with(['/', '\\']) {
+            s.push(std::path::MAIN_SEPARATOR);
+        }
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// Index of the scope prefix that contains `path`, if any.
+fn scope_of(prefixes: &[String], path: &str) -> Option<usize> {
+    prefixes.iter().position(|p| path.starts_with(p.as_str()))
+}
+
 /// Preview or apply a reversible quarantine of duplicate files.
 pub fn run(
     explicit_db: Option<&Path>,
@@ -50,10 +79,12 @@ pub fn run(
     apply: bool,
     jobs: usize,
     no_breadcrumbs: bool,
+    under: Vec<PathBuf>,
 ) -> Result<()> {
     crate::util::install_pool(jobs);
     let db_path = crate::resolve::discover(explicit_db)?;
     let mut conn = db::open(&db_path)?;
+    let scopes = scope_prefixes(&under)?;
     let (groups, interrupted) = dupes::find_groups(&mut conn)?;
 
     if interrupted {
@@ -81,29 +112,60 @@ pub fn run(
     let matcher = crate::protect::Matcher::build(&crate::protect::load(&db_path));
     let mut pcache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let mut spared = 0usize;
+    let mut out_of_scope = 0usize;
 
-    let mut victims: Vec<(dupes::FileMeta, PathBuf)> = Vec::new();
+    // Decide the victim list once; dry run and apply then act on the same list.
+    // The keeper is chosen from every copy in the group, scoped or not, so a
+    // master outside `--under` still protects its in-scope duplicates from
+    // being the last copy.
+    let mut victims: Vec<Victim> = Vec::new();
     for g in &groups {
         let keep = dupes::keeper_index(&g.files);
         for (i, f) in g.files.iter().enumerate() {
             if i == keep {
                 continue;
             }
+            if !scopes.is_empty() && scope_of(&scopes, &f.path).is_none() {
+                out_of_scope += 1;
+                continue;
+            }
             if matcher.is_protected_cached(&f.path, &mut pcache) {
                 spared += 1;
                 continue;
             }
-            let dst = mirror_path(&qroot, Path::new(&f.path));
-            victims.push((f.clone(), dst));
+            victims.push(Victim {
+                meta: f.clone(),
+                dst: mirror_path(&qroot, Path::new(&f.path)),
+                master_path: g.files[keep].path.clone(),
+                full_hash: g.full_hash.clone(),
+            });
         }
     }
 
-    let reclaim: i64 = victims.iter().map(|(f, _)| f.size).sum();
+    let reclaim: i64 = victims.iter().map(|v| v.meta.size).sum();
+
+    if !scopes.is_empty() {
+        println!("Scope: only duplicates under");
+        for s in &scopes {
+            println!("  {s}");
+        }
+        println!("({out_of_scope} duplicate(s) elsewhere in the library are left alone.)\n");
+    }
 
     if !apply {
         println!("DRY RUN — no files will be moved. Pass --apply to proceed.\n");
-        for (f, dst) in &victims {
-            println!("  move {}\n    -> {}", f.path, dst.display());
+        for v in &victims {
+            println!("  move {}\n    -> {}", v.meta.path, v.dst.display());
+        }
+        if !scopes.is_empty() {
+            println!("\nPer scope:");
+            for (i, s) in scopes.iter().enumerate() {
+                let (n, b) = victims
+                    .iter()
+                    .filter(|v| scope_of(&scopes, &v.meta.path) == Some(i))
+                    .fold((0usize, 0i64), |(n, b), v| (n + 1, b + v.meta.size));
+                println!("  {n:7} files  {:>10}  {s}", human_bytes(b as u64));
+            }
         }
         println!(
             "\n{} files would move to {} ({} reclaimed).",
@@ -116,7 +178,7 @@ pub fn run(
         }
         if !no_breadcrumbs && !victims.is_empty() {
             let folders: std::collections::HashSet<&str> =
-                victims.iter().map(|(f, _)| parent_dir(&f.path)).collect();
+                victims.iter().map(|v| parent_dir(&v.meta.path)).collect();
             println!(
                 "A breadcrumb record ('{}') would be written into each of the {} affected folder(s). Use --no-breadcrumbs to skip.",
                 crate::breadcrumbs::RECORD_FILENAME,
@@ -136,6 +198,7 @@ pub fn run(
     let mut records: std::collections::HashMap<String, Vec<crate::breadcrumbs::MovedRecord>> =
         std::collections::HashMap::new();
 
+    let pb = crate::util::bar(victims.len() as u64, "Quarantining");
     let tx = conn.transaction()?;
     {
         let mut stmt = tx.prepare(
@@ -143,51 +206,42 @@ pub fn run(
              (batch, original_path, quarantine_path, full_hash, size, moved_at, restored) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
         )?;
-        for g in &groups {
-            let keep = dupes::keeper_index(&g.files);
-            let master_path = g.files[keep].path.clone();
-            for (i, f) in g.files.iter().enumerate() {
-                if i == keep {
-                    continue;
-                }
-                if matcher.is_protected_cached(&f.path, &mut pcache) {
-                    continue;
-                }
-                let dst = mirror_path(&qroot, Path::new(&f.path));
-                match move_file(Path::new(&f.path), &dst) {
-                    Ok(same_volume) => {
-                        if !same_volume {
-                            copied_across += 1;
-                        }
-                        stmt.execute(params![
-                            batch,
-                            f.path,
-                            dst.to_string_lossy(),
-                            g.full_hash,
-                            f.size,
-                            moved_at,
-                        ])?;
-                        records
-                            .entry(parent_dir(&f.path).to_string())
-                            .or_default()
-                            .push(crate::breadcrumbs::MovedRecord {
-                                file_name: file_name(&f.path),
-                                master_path: master_path.clone(),
-                                quarantine_path: dst.to_string_lossy().into_owned(),
-                            });
-                        // The moved file no longer lives at its old path.
-                        tx_delete_indexed(&tx, &f.path)?;
-                        moved += 1;
+        for v in &victims {
+            pb.inc(1);
+            match move_file(Path::new(&v.meta.path), &v.dst) {
+                Ok(same_volume) => {
+                    if !same_volume {
+                        copied_across += 1;
                     }
-                    Err(e) => {
-                        eprintln!("  ! failed to move {}: {e:#}", f.path);
-                        failed += 1;
-                    }
+                    stmt.execute(params![
+                        batch,
+                        v.meta.path,
+                        v.dst.to_string_lossy(),
+                        v.full_hash,
+                        v.meta.size,
+                        moved_at,
+                    ])?;
+                    records
+                        .entry(parent_dir(&v.meta.path).to_string())
+                        .or_default()
+                        .push(crate::breadcrumbs::MovedRecord {
+                            file_name: file_name(&v.meta.path),
+                            master_path: v.master_path.clone(),
+                            quarantine_path: v.dst.to_string_lossy().into_owned(),
+                        });
+                    // The moved file no longer lives at its old path.
+                    tx_delete_indexed(&tx, &v.meta.path)?;
+                    moved += 1;
+                }
+                Err(e) => {
+                    eprintln!("  ! failed to move {}: {e:#}", v.meta.path);
+                    failed += 1;
                 }
             }
         }
     }
     tx.commit()?;
+    pb.finish_and_clear();
 
     if !no_breadcrumbs && !records.is_empty() {
         let (written, bad) = crate::breadcrumbs::write_move_records(

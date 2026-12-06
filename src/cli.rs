@@ -76,6 +76,13 @@ pub enum Command {
         /// Don't leave a breadcrumb record file in folders that lose files.
         #[arg(long)]
         no_breadcrumbs: bool,
+        /// Only move duplicates located under this folder (repeatable). The
+        /// keeper of each group is still chosen from ALL copies, so a copy
+        /// outside the scope is never touched but still counts as the master.
+        /// Use this to clean up a freshly imported dump without acting on the
+        /// whole library.
+        #[arg(long, value_name = "PATH")]
+        under: Vec<PathBuf>,
     },
 
     /// Show indexing / hashing / duplicate progress from the index.
